@@ -112,7 +112,10 @@ class Receiver final : public StreamReceiver {
     std::uint8_t storage[1024];
     spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
     const spa_rectangle def_size{1920, 1080}, min_size{1, 1}, max_size{16384, 16384};
-    const spa_fraction def_rate{60, 1}, min_rate{0, 1}, max_rate{240, 1};
+    // The media engine composes at 30 fps, so frames beyond that are read
+    // and copied (33 MB each at 4K) only to be dropped. Ask the compositor for
+    // at most 30; a source that is slower is still accepted.
+    const spa_fraction def_rate{30, 1}, min_rate{0, 1}, max_rate{30, 1};
     // Two offers, preferred first. Some compositors (niri) share DMA-BUFs only;
     // linear ones can be mapped and copied by the CPU, so that is the single
     // modifier we accept. Others share plain memory, which needs no modifier.
