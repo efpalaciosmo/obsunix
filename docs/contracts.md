@@ -1,6 +1,6 @@
 # Component boundaries and shared contracts
 
-P0 owns the initial definitions and records the agreed revision. These are behavioral contracts for independent implementation. P0 selects the exact headers, names, and build targets after inspecting the implementation checkout.
+P0 owns the initial definitions and records the agreed revision. These are behavioral contracts for independent implementation. P0 selects the exact headers, names, and build targets after inspecting the implementation checkout. The adopted headers, names, and targets are in [foundation.md](foundation.md).
 
 ## Dependency direction
 

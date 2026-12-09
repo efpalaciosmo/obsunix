@@ -1,0 +1,89 @@
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace obsunix {
+
+// The scene has exactly one slot of each kind (MVP: one screen, one camera,
+// one microphone).
+enum class SourceSlot : std::uint8_t { Screen, Camera, Microphone };
+
+inline constexpr std::array<SourceSlot, 3> kAllSlots{
+    SourceSlot::Screen, SourceSlot::Camera, SourceSlot::Microphone};
+
+constexpr std::size_t slot_index(SourceSlot slot) noexcept {
+  return static_cast<std::size_t>(slot);
+}
+
+// What the user is sharing. Only meaningful for the screen slot.
+enum class ShareKind : std::uint8_t { Unknown, Display, Window };
+
+enum class Layout : std::uint8_t {
+  ScreenOnly,
+  CameraOnly,
+  ScreenWithCameraOverlay,
+};
+
+// Distinguishes the failures the product must tell apart (contracts.md,
+// "Privacy and error behavior").
+enum class ErrorKind : std::uint8_t {
+  Cancelled,         // the user dismissed a picker or prompt
+  PermissionDenied,  // the desktop or the user refused access
+  InputLost,         // an active source went away (window closed, unplugged)
+  Unavailable,       // no backend or device can serve the request
+  OutputFailed,      // a recording or streaming output failed
+  Rejected,          // the core refused a command (invalid argument or state)
+  Internal,
+};
+
+// User-facing reason attached to state. `message` must never contain secrets;
+// the core redacts the stream key from output-adapter messages.
+struct Reason {
+  ErrorKind kind = ErrorKind::Internal;
+  std::string message;
+
+  bool operator==(const Reason&) const = default;
+};
+
+// Linear gain (1.0 = unity) and mute for the microphone. Shared by the core,
+// the device adapter, and the media engine.
+struct MicSettings {
+  static constexpr float kMaxGain = 4.0f;
+
+  float gain = 1.0f;
+  bool muted = false;
+
+  bool operator==(const MicSettings&) const = default;
+};
+
+// Identity of a captured stream. These values have distinct roles and must not
+// be interchanged: a portal node id is not an object serial. The portal file
+// descriptor is deliberately absent; it is owned by the capture adapter.
+struct StreamIdentity {
+  std::optional<std::uint32_t> pipewire_node_id;
+  std::optional<std::uint64_t> pipewire_object_serial;
+
+  bool operator==(const StreamIdentity&) const = default;
+};
+
+struct SourceDescriptor {
+  SourceSlot slot = SourceSlot::Screen;
+  std::string device_id;  // stable device or portal-stream identity
+  std::string label;      // user-visible name
+  ShareKind share_kind = ShareKind::Unknown;
+  StreamIdentity stream;
+
+  bool operator==(const SourceDescriptor&) const = default;
+};
+
+std::string_view to_string(SourceSlot) noexcept;
+std::string_view to_string(ShareKind) noexcept;
+std::string_view to_string(Layout) noexcept;
+std::string_view to_string(ErrorKind) noexcept;
+
+}  // namespace obsunix

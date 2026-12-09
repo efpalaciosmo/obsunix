@@ -8,6 +8,7 @@ This handbook is for the person coordinating parallel feature agents and for age
 | [Native architecture research](../NATIVE-ARCHITECTURE.md) | Luciole and OBS Studio source references, Linux media options, and current-machine evidence. |
 | [Agent instructions](AGENTS.md) | How to start a packet, make changes, and hand it back. |
 | [Architecture and contracts](contracts.md) | Component boundaries and behavior other packets can rely on. |
+| [P0 foundation](foundation.md) | Adopted directory layout, build targets, commands, core interface summary, and fixture entry points. |
 | [Parallel work packets](work-packets.md) | Assignable feature briefs, ownership, dependencies, and handoff criteria. |
 | [Integration and verification](integration.md) | Merge order, cross-feature checks, and what counts as a verified milestone. |
 | [Parallel CLI guide](parallel-cli.md) | Run Codex, OpenCode, and Claude Code in separate worktrees. |
@@ -20,4 +21,4 @@ This handbook is for the person coordinating parallel feature agents and for age
 4. The integration owner runs **P7 — First vertical slice** when the capture, audio, preview, and recording paths are ready. Streaming and camera have their own integration checkpoints and join the full MVP after they pass.
 5. Start **P8 — Flatpak** once the entry point and dependency names are agreed. Verify inside the sandbox once the first vertical slice runs.
 
-The current workspace contains documentation. Repository paths, build targets, and acceptance commands described for future code are proposed. The implementation team should record the actual names after P0.
+P0 is implemented. [foundation.md](foundation.md) records the adopted paths, build targets, commands, and fixture entry points. Paths for packets P1–P6 and P8 remain proposals until those packets land.

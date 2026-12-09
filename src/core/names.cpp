@@ -1,0 +1,64 @@
+#include "obsunix/commands.hpp"
+#include "obsunix/types.hpp"
+
+namespace obsunix {
+
+std::string_view to_string(SourceSlot slot) noexcept {
+  switch (slot) {
+    case SourceSlot::Screen: return "screen";
+    case SourceSlot::Camera: return "camera";
+    case SourceSlot::Microphone: return "microphone";
+  }
+  return "?";
+}
+
+std::string_view to_string(ShareKind kind) noexcept {
+  switch (kind) {
+    case ShareKind::Unknown: return "unknown";
+    case ShareKind::Display: return "display";
+    case ShareKind::Window: return "window";
+  }
+  return "?";
+}
+
+std::string_view to_string(Layout layout) noexcept {
+  switch (layout) {
+    case Layout::ScreenOnly: return "screen-only";
+    case Layout::CameraOnly: return "camera-only";
+    case Layout::ScreenWithCameraOverlay: return "screen-with-camera-overlay";
+  }
+  return "?";
+}
+
+std::string_view to_string(ErrorKind kind) noexcept {
+  switch (kind) {
+    case ErrorKind::Cancelled: return "cancelled";
+    case ErrorKind::PermissionDenied: return "permission-denied";
+    case ErrorKind::InputLost: return "input-lost";
+    case ErrorKind::Unavailable: return "unavailable";
+    case ErrorKind::OutputFailed: return "output-failed";
+    case ErrorKind::Rejected: return "rejected";
+    case ErrorKind::Internal: return "internal";
+  }
+  return "?";
+}
+
+std::string_view command_name(const Command& command) noexcept {
+  struct Namer {
+    std::string_view operator()(const ListSources&) const { return "ListSources"; }
+    std::string_view operator()(const SelectSource&) const { return "SelectSource"; }
+    std::string_view operator()(const RemoveSource&) const { return "RemoveSource"; }
+    std::string_view operator()(const SetLayout&) const { return "SetLayout"; }
+    std::string_view operator()(const SetMicGain&) const { return "SetMicGain"; }
+    std::string_view operator()(const SetMicMuted&) const { return "SetMicMuted"; }
+    std::string_view operator()(const SetRecordingLocation&) const { return "SetRecordingLocation"; }
+    std::string_view operator()(const SetDestination&) const { return "SetDestination"; }
+    std::string_view operator()(const StartRecording&) const { return "StartRecording"; }
+    std::string_view operator()(const StopRecording&) const { return "StopRecording"; }
+    std::string_view operator()(const StartStreaming&) const { return "StartStreaming"; }
+    std::string_view operator()(const StopStreaming&) const { return "StopStreaming"; }
+  };
+  return std::visit(Namer{}, command);
+}
+
+}  // namespace obsunix
