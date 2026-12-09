@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <sstream>
 
 namespace obsunix::media {
@@ -138,6 +139,12 @@ struct EncoderPipeline::Impl {
   GstElement* asink = nullptr;
 
   std::atomic<std::uint64_t> video_pushed{0};
+  // Some encoders shift the timestamps of what they emit (x264enc adds 1000 h
+  // so that DTS never goes negative). Frames come out in input order without
+  // B-frames, so the first emitted frame must carry the first input timestamp;
+  // the difference is the shift, and it is removed from every video packet.
+  std::atomic<std::int64_t> first_video_in{-1};   // pts of the first pushed frame
+  std::optional<std::int64_t> video_shift;        // video sample thread only
   std::atomic<bool> faulted{false};
   std::atomic<bool> finished{false};
   std::vector<std::byte> last_config[2];  // by track
@@ -196,8 +203,16 @@ struct EncoderPipeline::Impl {
         p.codec = track == TrackKind::Video ? Codec::H264 : Codec::Aac;
         const GstClockTime pts = GST_BUFFER_PTS_IS_VALID(buf) ? GST_BUFFER_PTS(buf) : GST_BUFFER_DTS(buf);
         const GstClockTime dts = GST_BUFFER_DTS_IS_VALID(buf) ? GST_BUFFER_DTS(buf) : pts;
-        p.pts = origin + to_media(pts);
-        p.dts = origin + to_media(dts);
+        std::int64_t shift = 0;
+        if (track == TrackKind::Video) {
+          if (!video_shift) {
+            const auto in = first_video_in.load(std::memory_order_acquire);
+            video_shift = in >= 0 ? static_cast<std::int64_t>(pts) - in : 0;
+          }
+          shift = *video_shift;
+        }
+        p.pts = origin + to_media(pts) - MediaTime(shift);
+        p.dts = origin + to_media(dts) - MediaTime(shift);
         if (GST_BUFFER_DURATION_IS_VALID(buf)) p.duration = to_media(GST_BUFFER_DURATION(buf));
         p.keyframe = track == TrackKind::Video && !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT);
         auto data = std::make_shared<std::vector<std::byte>>(m.size);
@@ -315,6 +330,9 @@ void EncoderPipeline::push_video(const VideoFrame& frame, MediaTime pts) {
   GST_BUFFER_PTS(buf) = to_gst(pts);
   GST_BUFFER_DTS(buf) = GST_BUFFER_PTS(buf);
   GST_BUFFER_DURATION(buf) = GST_SECOND / i.config.fps;
+  std::int64_t unset = -1;
+  i.first_video_in.compare_exchange_strong(unset, static_cast<std::int64_t>(GST_BUFFER_PTS(buf)),
+                                           std::memory_order_release);
   i.video_pushed.fetch_add(1, std::memory_order_relaxed);
   gst_app_src_push_buffer(GST_APP_SRC(i.vsrc), buf);
 }
