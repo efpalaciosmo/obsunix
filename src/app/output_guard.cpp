@@ -1,0 +1,100 @@
+#include "output_guard.hpp"
+
+namespace obsunix::app {
+
+// ---------------------------------------------------------------- recording
+
+void GuardedRecording::start(const RecordingRequest& request, RecordingEvents& events) {
+  if (const auto encoder = check_(); !encoder) {
+    events.failed(request.session, encoder.error(), std::nullopt);
+    return;
+  }
+  {
+    std::lock_guard lock(mu_);
+    events_ = &events;
+    active_ = request.session;
+  }
+  inner_.start(request, *this);
+}
+
+void GuardedRecording::stop(SessionId session) { inner_.stop(session); }
+
+void GuardedRecording::fault(const Reason& reason) {
+  SessionId session;
+  {
+    std::lock_guard lock(mu_);
+    if (!active_) return;
+    session = std::exchange(active_, {});
+    events_->failed(session, reason, std::nullopt);
+  }
+  inner_.stop(session);  // release the file; whatever it reports now is ignored
+}
+
+void GuardedRecording::started(SessionId session) {
+  std::lock_guard lock(mu_);
+  if (session == active_) events_->started(session);
+}
+
+void GuardedRecording::saved(SessionId session, std::filesystem::path path) {
+  std::lock_guard lock(mu_);
+  if (session != active_) return;
+  active_ = {};
+  events_->saved(session, std::move(path));
+}
+
+void GuardedRecording::failed(SessionId session, Reason reason,
+                              std::optional<std::filesystem::path> partial_path) {
+  std::lock_guard lock(mu_);
+  if (session != active_) return;
+  active_ = {};
+  events_->failed(session, std::move(reason), std::move(partial_path));
+}
+
+// ---------------------------------------------------------------- streaming
+
+void GuardedStreaming::start(const StreamRequest& request, StreamEvents& events) {
+  if (const auto encoder = check_(); !encoder) {
+    events.failed(request.session, encoder.error());
+    return;
+  }
+  {
+    std::lock_guard lock(mu_);
+    events_ = &events;
+    active_ = request.session;
+  }
+  inner_.start(request, *this);
+}
+
+void GuardedStreaming::stop(SessionId session) { inner_.stop(session); }
+
+void GuardedStreaming::fault(const Reason& reason) {
+  SessionId session;
+  {
+    std::lock_guard lock(mu_);
+    if (!active_) return;
+    session = std::exchange(active_, {});
+    events_->failed(session, reason);
+  }
+  inner_.stop(session);
+}
+
+void GuardedStreaming::live(SessionId session) {
+  std::lock_guard lock(mu_);
+  if (session == active_) events_->live(session);
+}
+
+void GuardedStreaming::stopped(SessionId session) {
+  std::lock_guard lock(mu_);
+  if (session != active_) return;
+  active_ = {};
+  events_->stopped(session);
+}
+
+void GuardedStreaming::failed(SessionId session, Reason reason) {
+  std::lock_guard lock(mu_);
+  if (session != active_) return;
+  active_ = {};
+  events_->failed(session, std::move(reason));
+}
+
+}  // namespace obsunix::app

@@ -1,0 +1,90 @@
+#pragma once
+
+// The application's composition root (packet P7): builds the core, the media
+// engine, and every adapter, and connects them. The bootstrap, the self-check,
+// and the integration tests all build the application through this one place.
+//
+//   capture adapters --frames--> SourceFeed --> MediaEngine --preview--> PreviewMailbox --> studio
+//         |  opened/lost events                    ^  |  packets
+//         v                                        |  v
+//        Core <-- state --> CoreMediaBinder --------+  recording / streaming adapters
+//
+// Threading: the caller pumps the core (run_studio() does it on its thread).
+// Everything else runs on the adapters' and the engine's own threads.
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "obsunix/adapters.hpp"
+#include "obsunix/core.hpp"
+#include "obsunix/media.hpp"
+#include "obsunix/media/engine.hpp"
+#include "obsunix/preview.hpp"
+#include "obsunix/screencast/portal.hpp"
+#include "obsunix/screencast/stream_receiver.hpp"
+
+namespace obsunix::app {
+
+struct CompositionOptions {
+  // false: every backend is an "unavailable" stand-in and no media engine runs.
+  // Used by --self-check, which must not touch the desktop.
+  bool desktop_backends = true;
+
+  // Run the media engine (only when it is built into this binary).
+  bool media = true;
+  media::MediaConfig media_config;
+
+  // The media clock. Null: a SteadyClock owned by the composition.
+  Clock* clock = nullptr;
+
+  // Replace the portal and PipeWire parts of the screen adapter (tests, or a
+  // build that supplies its own). Both must be set together.
+  std::shared_ptr<screencast::PortalClient> portal;
+  std::shared_ptr<screencast::StreamReceiverFactory> receivers;
+
+  // Where the remaining packets plug in. Each factory runs once, after the
+  // media engine exists, and receives what the adapter needs from it.
+  //   P2: camera and microphone: video/audio sinks to deliver into.
+  //   P4/P5: recording and streaming: the engine as PacketDistributor.
+  // An unset factory leaves an "unavailable" stand-in that says which packet is
+  // missing. Output adapters are wrapped by the encoder guard (output_guard.hpp).
+  std::function<std::unique_ptr<CaptureAdapter>(VideoSink&, AudioSink&)> make_camera;
+  std::function<std::unique_ptr<CaptureAdapter>(VideoSink&, AudioSink&)> make_microphone;
+  std::function<std::unique_ptr<RecordingAdapter>(PacketDistributor&)> make_recording;
+  std::function<std::unique_ptr<StreamingAdapter>(PacketDistributor&)> make_streaming;
+};
+
+class Composition {
+ public:
+  static std::unique_ptr<Composition> create(CompositionOptions options);
+
+  // Closes every capture session, stops the engine, then releases the adapters.
+  // Stop active outputs first and wait for Snapshot::outputs_idle().
+  ~Composition();
+  Composition(const Composition&) = delete;
+  Composition& operator=(const Composition&) = delete;
+
+  Core& core();
+  Clock& clock();
+  PreviewMailbox& preview();
+
+  // Null when this binary has no media engine or it could not start.
+  media::MediaEngine* engine();
+
+  // One line per part of the application: what is wired in, and what is not and
+  // why. Printed by --backends.
+  std::vector<std::string> describe() const;
+
+  // Fires (from an engine thread) when the encoder fails; outputs have already
+  // been failed by then. Optional, for logging.
+  void set_fault_observer(std::function<void(const Reason&)> observer);
+
+ private:
+  struct Impl;
+  explicit Composition(std::unique_ptr<Impl> impl);
+  std::unique_ptr<Impl> impl_;
+};
+
+}  // namespace obsunix::app
