@@ -1,0 +1,49 @@
+# OBSUnix Flatpak manifest (packet P8).
+#
+# Everything the application needs at run time comes from the runtime or from
+# this package, never from the host:
+#
+#   * GStreamer, PipeWire, Wayland, EGL, xkbcommon, FreeType, fontconfig, GIO:
+#     org.gnome.Platform.
+#   * H.264 encoder (x264enc): org.freedesktop.Platform.codecs-extra, which the
+#     runtime declares as an extension and Flatpak installs together with it.
+#   * AAC encoder (avenc_aac): gst-libav in the runtime itself.
+#
+# `obsunix --backends` and `obsunix --encode-check` report which of these the
+# running sandbox actually provides; tests/packaging/check.sh asserts it.
+app-id: org.obsunix.OBSUnix
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: obsunix
+
+finish-args:
+  # Display. The window is a native Wayland client with an EGL/GLES surface.
+  - --socket=wayland
+  - --device=dri
+  # RTMP(S) to the one live destination.
+  - --share=network
+  # Microphone. P2 may move this to the PipeWire socket; see README.md.
+  - --socket=pulseaudio
+  # Screen and window capture, camera, and file selection go through desktop
+  # portals, which need no permission here. Deliberately absent: x11, host and
+  # home filesystem access, session-bus access beyond portals.
+
+modules:
+  - name: obsunix
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - .git
+          - build
+          - build-flatpak
+          - build-flatpak-pkg
+          - .flatpak-builder
+    post-install:
+      - install -Dm644 ${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/org.obsunix.OBSUnix.desktop -t /app/share/applications
+      - install -Dm644 ${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/org.obsunix.OBSUnix.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 ${FLATPAK_BUILDER_BUILDDIR}/packaging/flatpak/org.obsunix.OBSUnix.svg -t /app/share/icons/hicolor/scalable/apps

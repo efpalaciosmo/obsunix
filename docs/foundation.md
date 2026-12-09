@@ -4,6 +4,8 @@ Contract revision: **`obsunix-contract/1`** (`include/obsunix/contract.hpp`). Bu
 
 ## Build and test
 
+The supported environment is the Flatpak SDK: run these commands through `packaging/flatpak/dev.sh` (for example `packaging/flatpak/dev.sh test`), which builds into `build-flatpak/`. Outside it:
+
 Requires a C++23 compiler (verified with GCC 16.2), Meson ≥ 1.1, and Ninja. On Fedora atomic, install Meson in the development Distrobox (`dnf install meson`) or in a Python venv (`pip install meson`). The core has no other dependencies.
 
 ```sh

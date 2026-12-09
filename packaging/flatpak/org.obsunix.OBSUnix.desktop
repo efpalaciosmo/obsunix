@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=OBSUnix
+GenericName=Screen recorder and streamer
+Comment=Record or stream a screen or window with camera and microphone
+Exec=obsunix
+Icon=org.obsunix.OBSUnix
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=record;stream;screen;capture;rtmp;
+StartupNotify=true

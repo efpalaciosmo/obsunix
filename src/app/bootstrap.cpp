@@ -3,9 +3,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <mutex>
+#include <thread>
 
 #include "composition.hpp"
 #include "obsunix/obsunix.hpp"
@@ -29,10 +32,12 @@ class TextObserver final : public StateObserver {
 };
 
 void print_usage(std::ostream& out) {
-  out << "usage: obsunix [--backends | --self-check | --version | --help]\n"
-         "  (no option)   open the studio window\n"
-         "  --backends    show which parts of the application are built and wired\n"
-         "  --self-check  run the core against stand-in backends\n";
+  out << "usage: obsunix [--backends | --encode-check | --self-check | --version | --help]\n"
+         "  (no option)     open the studio window\n"
+         "  --backends      show which parts of the application are built and wired\n"
+         "  --encode-check  encode two seconds of a synthetic scene with the installed\n"
+         "                  encoders and check the packets (needs no desktop)\n"
+         "  --self-check    run the core against stand-in backends\n";
 }
 
 // Opens `folder` with the desktop's default handler without waiting for it and
@@ -75,6 +80,89 @@ int run_self_check(std::ostream& out, std::ostream& err) {
   return status;
 }
 
+#ifdef OBSUNIX_APP_HAVE_MEDIA
+// Counts what the engine delivers to an output, the way a recording adapter
+// would receive it.
+class CountingSink final : public PacketSink {
+ public:
+  void on_packet(const EncodedPacket& p) override {
+    std::lock_guard lock(mu_);
+    if (first_) {
+      first_ = false;
+      first_is_config = p.codec_config;
+    }
+    if (p.codec_config) {
+      ++(p.track == TrackKind::Video ? video_config : audio_config);
+    } else if (p.track == TrackKind::Video) {
+      ++video;
+      keyframes += p.keyframe;
+    } else {
+      ++audio;
+    }
+  }
+  std::mutex mu_;
+  bool first_ = true, first_is_config = false;
+  int video_config = 0, audio_config = 0, video = 0, audio = 0, keyframes = 0;
+};
+
+// Evidence that the encoders this binary will use actually work where it runs
+// (in the Flatpak sandbox: the runtime's x264enc and AAC encoder), without a
+// desktop, a portal, or a recording adapter.
+int run_encode_check(std::ostream& out, std::ostream& err) {
+  auto app = Composition::create({});
+  auto* engine = app->engine();
+  if (!engine) {
+    err << "encode-check: this build has no media engine\n";
+    return 1;
+  }
+  const auto encoders = engine->encoder_summary();
+  if (!encoders) {
+    err << "encode-check: cannot encode: " << encoders.error().message << '\n';
+    return 1;
+  }
+  out << "encoders: " << *encoders << '\n';
+
+  // One orange frame stands in for the screen; the engine repeats it.
+  const auto& cfg = engine->config();
+  std::vector<std::byte> pixels(std::size_t{cfg.width} * cfg.height * 4);
+  for (std::size_t i = 0; i < pixels.size(); i += 4) {
+    pixels[i] = std::byte{0x00};      // B
+    pixels[i + 1] = std::byte{0x78};  // G
+    pixels[i + 2] = std::byte{0xFF};  // R
+    pixels[i + 3] = std::byte{0xFF};
+  }
+  VideoFrame frame;
+  frame.width = cfg.width;
+  frame.height = cfg.height;
+  frame.format = PixelFormat::Bgra8;
+  frame.planes[0] = {0, cfg.width * 4};
+  frame.storage = std::make_shared<MemoryFrameStorage>(std::move(pixels));
+  engine->on_video_frame(SourceSlot::Screen, SessionId{1}, frame);
+
+  CountingSink sink;
+  engine->attach(OutputKind::Recording, sink);
+  std::this_thread::sleep_for(std::chrono::seconds(2));
+  engine->detach(OutputKind::Recording);
+
+  std::lock_guard lock(sink.mu_);
+  out << "headers first: " << (sink.first_is_config ? "yes" : "no")
+      << ", video config: " << sink.video_config << ", audio config: " << sink.audio_config
+      << "\nvideo packets: " << sink.video << " (keyframes " << sink.keyframes
+      << "), audio packets: " << sink.audio << '\n';
+  // 2 s at 30 fps and 1024-sample AAC frames: about 60 and 94 packets. The
+  // bounds leave room for encoder start-up and a busy machine.
+  const bool ok = sink.first_is_config && sink.video_config >= 1 && sink.audio_config >= 1 &&
+                  sink.keyframes >= 1 && sink.video >= 30 && sink.audio >= 60;
+  out << (ok ? "encode-check ok" : "encode-check FAILED") << '\n';
+  return ok ? 0 : 1;
+}
+#else
+int run_encode_check(std::ostream&, std::ostream& err) {
+  err << "encode-check: this build has no media engine (GStreamer was missing at build time)\n";
+  return 1;
+}
+#endif
+
 int run_backends(std::ostream& out) {
   auto app = Composition::create({});
   for (const auto& line : app->describe()) out << line << '\n';
@@ -109,7 +197,7 @@ int run_studio_window(std::ostream& err) {
 }  // namespace
 
 int run(int argc, const char* const* argv, std::ostream& out, std::ostream& err) {
-  enum class Mode { Studio, Backends, SelfCheck } mode = Mode::Studio;
+  enum class Mode { Studio, Backends, EncodeCheck, SelfCheck } mode = Mode::Studio;
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--version")) {
       out << "obsunix " << OBSUNIX_VERSION << " (" << kContractRevision << ")\n";
@@ -123,6 +211,8 @@ int run(int argc, const char* const* argv, std::ostream& out, std::ostream& err)
       mode = Mode::SelfCheck;
     } else if (!std::strcmp(argv[i], "--backends")) {
       mode = Mode::Backends;
+    } else if (!std::strcmp(argv[i], "--encode-check")) {
+      mode = Mode::EncodeCheck;
     } else {
       err << "obsunix: unknown option '" << argv[i] << "'\n";
       print_usage(err);
@@ -132,6 +222,7 @@ int run(int argc, const char* const* argv, std::ostream& out, std::ostream& err)
   switch (mode) {
     case Mode::SelfCheck: return run_self_check(out, err);
     case Mode::Backends: return run_backends(out);
+    case Mode::EncodeCheck: return run_encode_check(out, err);
     case Mode::Studio: return run_studio_window(err);
   }
   return 2;
