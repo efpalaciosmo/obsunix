@@ -1,0 +1,82 @@
+#pragma once
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+
+#include "obsunix/adapters.hpp"
+#include "obsunix/media.hpp"
+
+namespace obsunix::media {
+
+struct OutputStats {
+  bool attached = false;
+  bool started = false;            // has been given its first video keyframe
+  std::uint64_t delivered_packets = 0;
+  std::uint64_t dropped_packets = 0;  // discarded because the sink fell behind
+  std::uint64_t resyncs = 0;          // times the channel restarted at a keyframe
+  std::size_t queued_bytes = 0;
+};
+
+// The packet side of the media engine: routes encoded packets to the attached
+// recording and streaming outputs.
+//
+// Attach rules (contracts.md "Encoded packets", "Output isolation"):
+//   * A newly attached sink first receives the codec configuration packets
+//     (video, then audio), then media starting at a video keyframe. Audio older
+//     than that keyframe is not delivered, so the first timestamp of both
+//     tracks is not before the keyframe's.
+//   * Each output has its own bounded queue and delivery thread. A sink that
+//     does not keep up has its queue discarded and resumes at the next keyframe;
+//     it never delays the other output or the encoder.
+//   * detach() returns only after the sink's last callback, and never calls the
+//     sink again.
+// Timestamps are not modified; outputs rebase them.
+class PacketRouter final : public PacketDistributor {
+ public:
+  struct Hooks {
+    // First output attached / last output detached.
+    std::function<void(bool demand)> demand_changed;
+    // An output is waiting for a keyframe; ask the encoder for one.
+    std::function<void()> keyframe_wanted;
+  };
+
+  PacketRouter(std::size_t queue_limit_bytes, Hooks hooks);
+  ~PacketRouter() override;
+
+  // PacketDistributor. attach() on an already-attached kind replaces its sink.
+  // Do not call detach() from inside on_packet().
+  void attach(OutputKind output, PacketSink& sink) override;
+  void detach(OutputKind output) override;
+
+  // Called by the encoder side, in stream order per track. `publish_config`
+  // supplies (and caches) the codec configuration for a track.
+  void publish_config(const EncodedPacket& config);
+  void publish(const EncodedPacket& packet);
+
+  // Forgets cached configuration (the encoder was torn down). Only valid while
+  // nothing is attached.
+  void reset_stream();
+
+  bool has_outputs() const;
+  OutputStats stats(OutputKind output) const;
+
+  // Waits (up to `timeout`) until every attached output's queue has been handed
+  // to its sink. Returns false on timeout.
+  bool drain(std::chrono::milliseconds timeout);
+
+  // Detaches everything and joins the delivery threads.
+  void shutdown();
+
+ private:
+  struct Channel;
+  struct State;
+  std::unique_ptr<State> state_;
+};
+
+}  // namespace obsunix::media
