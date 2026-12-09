@@ -21,3 +21,25 @@ if have_gstreamer
   )
   test('media-engine', media_engine_tests, suite: 'media', timeout: 120)
 endif
+
+# Manual benchmark of the whole path (not a test): synthetic 4K screen, camera
+# and tone through the real engine and encoders. See src/media/README.md.
+if have_gstreamer
+  bench_args = []
+  bench_deps = [obsunix_media_dep] + gst_deps
+  if is_variable('obsunix_devices_dep')
+    bench_deps += obsunix_devices_dep
+    bench_args += '-DOBSUNIX_BENCH_DEVICES'
+    if is_variable('turbojpeg_dep') and turbojpeg_dep.found()
+      bench_deps += turbojpeg_dep
+      bench_args += '-DOBSUNIX_BENCH_TURBOJPEG'
+    endif
+  endif
+  executable(
+    'obsunix-media-bench',
+    'bench_pipeline.cpp',
+    include_directories: [include_directories('../../src/media'), include_directories('../../include')],
+    dependencies: bench_deps,
+    cpp_args: bench_args,
+  )
+endif

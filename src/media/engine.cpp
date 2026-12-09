@@ -1,5 +1,7 @@
 #include "obsunix/media/engine.hpp"
 
+#include <pthread.h>
+
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -231,6 +233,7 @@ struct MediaEngine::Impl {
   }
 
   void run() {
+    pthread_setname_np(pthread_self(), "obsunix-media");  // visible in top/perf
     for (;;) {
       const MediaTime next = advance(clock.now());
       std::unique_lock lock(run_mutex);
