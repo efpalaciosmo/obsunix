@@ -44,6 +44,42 @@ OBSUNIX_TEST(yuy2_converts_known_colors) {
   CHECK(near(at(out, 8, 0, 0), 255, 0, 0, 4));
 }
 
+OBSUNIX_TEST(conversion_keeps_left_and_right_where_they_are) {
+  // Nothing in the conversion mirrors the picture: pixel 0 of the source is
+  // pixel 0 of the output. (White on the left, black on the right.)
+  const std::vector<std::uint8_t> yuy2 = {235, 128, 16, 128};
+  std::vector<std::uint8_t> out(2 * 4);
+  yuy2_to_bgra(yuy2.data(), 4, 2, 1, out.data(), 8);
+  CHECK(at(out, 8, 0, 0).r > 200);
+  CHECK(at(out, 8, 1, 0).r < 50);
+
+  const std::vector<std::uint8_t> y = {235, 16, 235, 16};  // NV12 2x2: white|black
+  const std::vector<std::uint8_t> uv = {128, 128};
+  std::vector<std::uint8_t> nv(2 * 2 * 4);
+  nv12_to_bgra(y.data(), 2, uv.data(), 2, 2, 2, nv.data(), 8);
+  CHECK(at(nv, 8, 0, 1).r > 200);
+  CHECK(at(nv, 8, 1, 1).r < 50);
+}
+
+OBSUNIX_TEST(flip_horizontal_mirrors_each_row_and_respects_the_stride) {
+  // Width 3 (odd: the middle pixel stays), stride 16 (padding after 12 bytes).
+  std::vector<std::uint8_t> img(2 * 16, 0xEE);
+  for (int row = 0; row < 2; ++row) {
+    for (int x = 0; x < 3; ++x) {
+      for (int k = 0; k < 4; ++k) img[row * 16 + x * 4 + k] = static_cast<std::uint8_t>(row * 100 + x * 10 + k);
+    }
+  }
+  flip_horizontal_4bpp(img.data(), 16, 3, 2);
+  for (int row = 0; row < 2; ++row) {
+    for (int x = 0; x < 3; ++x) {
+      for (int k = 0; k < 4; ++k) {
+        CHECK_EQ(int{img[row * 16 + x * 4 + k]}, row * 100 + (2 - x) * 10 + k);
+      }
+    }
+    for (int pad = 12; pad < 16; ++pad) CHECK_EQ(int{img[row * 16 + pad]}, 0xEE);  // untouched
+  }
+}
+
 OBSUNIX_TEST(yuy2_honors_the_row_stride_and_an_odd_width) {
   // Width 3, source stride 8 (padding after each row), two rows.
   std::vector<std::uint8_t> src(16, 0);
@@ -95,6 +131,25 @@ OBSUNIX_TEST(mjpeg_decodes_a_frame_to_opaque_bgra_and_rejects_garbage) {
   const auto* p = reinterpret_cast<const std::uint8_t*>(out.data());
   CHECK(std::abs(p[0] - 0) <= 4 && std::abs(p[1] - 120) <= 4 && std::abs(p[2] - 255) <= 4);  // B G R
   CHECK_EQ(int{p[3]}, 255);
+
+  // Left stays left: a red left half and a blue right half decode that way.
+  std::vector<unsigned char> halves(W * H * 3);
+  for (int y = 0; y < H; ++y) {
+    for (int x = 0; x < W; ++x) {
+      unsigned char* px = &halves[(y * W + x) * 3];
+      px[0] = x < W / 2 ? 255 : 0;
+      px[1] = 0;
+      px[2] = x < W / 2 ? 0 : 255;
+    }
+  }
+  unsigned char* jpeg2 = nullptr;
+  size_t jpeg2_size = 0;
+  REQUIRE_EQ(tj3Compress8(c, halves.data(), W, 0, H, TJPF_RGB, &jpeg2, &jpeg2_size), 0);
+  REQUIRE(decoder->decode(jpeg2, jpeg2_size, out, w, h));
+  const auto* q = reinterpret_cast<const std::uint8_t*>(out.data());
+  CHECK(q[(24 * W + 8) * 4 + 2] > 200);   // left: red channel high
+  CHECK(q[(24 * W + 56) * 4 + 0] > 200);  // right: blue channel high
+  tj3Free(jpeg2);
 
   // Webcams append padding after the last marker: libjpeg only warns, and the
   // frame is still good.

@@ -22,7 +22,15 @@ struct BackendSupport {
 };
 BackendSupport backend_support() noexcept;
 
+struct CameraOptions {
+  // Mirror the picture left to right. The adapter never flips on its own: a
+  // camera that delivers a mirrored image (some webcams do, in firmware) needs
+  // this to show what it sees the way a viewer would.
+  bool flip_horizontal = false;
+};
+
 std::unique_ptr<DeviceAdapter> make_desktop_microphone_adapter(AudioSink& sink, const Clock& clock);
-std::unique_ptr<DeviceAdapter> make_desktop_camera_adapter(VideoSink& sink, const Clock& clock);
+std::unique_ptr<DeviceAdapter> make_desktop_camera_adapter(VideoSink& sink, const Clock& clock,
+                                                           CameraOptions options = {});
 
 }  // namespace obsunix::devices

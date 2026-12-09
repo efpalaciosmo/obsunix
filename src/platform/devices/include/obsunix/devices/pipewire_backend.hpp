@@ -4,6 +4,7 @@
 
 #include "obsunix/devices/backend.hpp"
 #include "obsunix/devices/camera_portal.hpp"
+#include "obsunix/devices/devices.hpp"
 #include "obsunix/media.hpp"
 
 namespace obsunix::devices {
@@ -18,6 +19,7 @@ std::shared_ptr<DeviceBackend> make_pipewire_microphone_backend(const Clock& clo
 // PipeWire socket, inside one the camera is unavailable. Delivers BGRA frames;
 // PipeWire converts whatever the camera produces.
 std::shared_ptr<DeviceBackend> make_pipewire_camera_backend(const Clock& clock,
-                                                            std::shared_ptr<CameraPortal> portal);
+                                                            std::shared_ptr<CameraPortal> portal,
+                                                            CameraOptions options = {});
 
 }  // namespace obsunix::devices

@@ -4,10 +4,13 @@
 //   obsunix-devices-probe camera [seconds]   list cameras, open one (the desktop may ask
 //                                            for permission), count frames
 //   obsunix-devices-probe mic <device id>    open that device instead of the default
+//   obsunix-devices-probe camera 3 --dump f.ppm   also write the first frame as a PPM
+//   obsunix-devices-probe camera 3 --flip         mirror the picture left to right
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -27,6 +30,7 @@ struct Counting final : VideoSink, AudioSink {
     if (!first_alpha) {
       first_alpha = true;
       alpha = static_cast<int>(f.storage->bytes()[3]);
+      if (!dump_path.empty()) write_ppm(f);
     }
   }
   void on_audio_block(SessionId, const AudioBlock& b) override {
@@ -34,6 +38,23 @@ struct Counting final : VideoSink, AudioSink {
     ++blocks;
     audio_frames += b.frame_count;
   }
+  // Writes the frame as a binary PPM (BGRA converted to RGB), top row first.
+  void write_ppm(const VideoFrame& f) {
+    std::ofstream out(dump_path, std::ios::binary);
+    out << "P6\n" << f.width << ' ' << f.height << "\n255\n";
+    const auto bytes = f.plane_bytes(0);
+    for (std::uint32_t y = 0; y < f.height; ++y) {
+      for (std::uint32_t x = 0; x < f.width; ++x) {
+        const auto* p = reinterpret_cast<const unsigned char*>(bytes.data()) +
+                        std::size_t{y} * f.planes[0].stride + std::size_t{x} * 4;
+        const char rgb[3] = {static_cast<char>(p[2]), static_cast<char>(p[1]),
+                             static_cast<char>(p[0])};
+        out.write(rgb, 3);
+      }
+    }
+  }
+
+  std::string dump_path;
   std::mutex mu;
   int frames = 0, blocks = 0;
   std::uint64_t audio_frames = 0;
@@ -83,12 +104,17 @@ int main(int argc, char** argv) {
     else device = argv[2];
   }
 
+  Counting sink;
+  for (int i = 3; i + 1 < argc; ++i) {
+    if (!std::strcmp(argv[i], "--dump")) sink.dump_path = argv[i + 1];
+  }
   const auto support = devices::backend_support();
   std::printf("built with pipewire=%d portal=%d\n", support.pipewire, support.portal);
   SteadyClock clock;
-  Counting sink;
   const SourceSlot slot = camera ? SourceSlot::Camera : SourceSlot::Microphone;
-  auto adapter = camera ? devices::make_desktop_camera_adapter(sink, clock)
+  devices::CameraOptions camera_options;
+  for (int i = 2; i < argc; ++i) camera_options.flip_horizontal |= !std::strcmp(argv[i], "--flip");
+  auto adapter = camera ? devices::make_desktop_camera_adapter(sink, clock, camera_options)
                         : devices::make_desktop_microphone_adapter(sink, clock);
 
   for (const auto& d : adapter->list_sources(slot)) {

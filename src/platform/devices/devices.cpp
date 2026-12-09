@@ -8,7 +8,8 @@ namespace obsunix::devices {
 #ifndef OBSUNIX_DEVICES_HAVE_PIPEWIRE
 std::shared_ptr<DeviceBackend> make_pipewire_microphone_backend(const Clock&) { return nullptr; }
 std::shared_ptr<DeviceBackend> make_pipewire_camera_backend(const Clock&,
-                                                            std::shared_ptr<CameraPortal>) {
+                                                            std::shared_ptr<CameraPortal>,
+                                                            CameraOptions) {
   return nullptr;
 }
 #endif
@@ -36,11 +37,12 @@ std::unique_ptr<DeviceAdapter> make_desktop_microphone_adapter(AudioSink& sink,
   return make_device_adapter(std::move(deps));
 }
 
-std::unique_ptr<DeviceAdapter> make_desktop_camera_adapter(VideoSink& sink, const Clock& clock) {
+std::unique_ptr<DeviceAdapter> make_desktop_camera_adapter(VideoSink& sink, const Clock& clock,
+                                                           CameraOptions options) {
   DeviceAdapterDeps deps;
   deps.slot = SourceSlot::Camera;
   deps.video = &sink;
-  deps.backend = make_pipewire_camera_backend(clock, make_gdbus_camera_portal());
+  deps.backend = make_pipewire_camera_backend(clock, make_gdbus_camera_portal(), options);
   return make_device_adapter(std::move(deps));
 }
 

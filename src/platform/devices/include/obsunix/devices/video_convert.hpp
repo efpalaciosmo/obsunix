@@ -22,6 +22,11 @@ void nv12_to_bgra(const std::uint8_t* y, std::size_t y_stride, const std::uint8_
                   std::size_t uv_stride, std::uint32_t width, std::uint32_t height,
                   std::uint8_t* dst, std::size_t dst_stride);
 
+// Mirrors a packed 4-byte-per-pixel image left to right, in place. Some webcams
+// deliver a mirrored picture from their firmware; this undoes it.
+void flip_horizontal_4bpp(std::uint8_t* pixels, std::size_t stride, std::uint32_t width,
+                          std::uint32_t height);
+
 // Decodes Motion-JPEG frames. Not thread-safe: one decoder per stream.
 class MjpegDecoder {
  public:

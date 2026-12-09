@@ -38,6 +38,10 @@ struct CompositionOptions {
   // inject their own screen backend and must not open real devices.
   bool desktop_devices = true;
 
+  // Mirror the desktop camera's picture left to right, for a camera that
+  // delivers a mirrored image. Ignored for an injected camera factory.
+  bool camera_flip_horizontal = false;
+
   // Run the media engine (only when it is built into this binary).
   bool media = true;
   media::MediaConfig media_config;

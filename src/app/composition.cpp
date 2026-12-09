@@ -126,7 +126,8 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
 #ifdef OBSUNIX_APP_HAVE_DEVICES
     if (o.desktop_devices) {
       if (microphone_slot) return devices::make_desktop_microphone_adapter(*m.feed, *m.clock);
-      return devices::make_desktop_camera_adapter(*m.feed, *m.clock);
+      return devices::make_desktop_camera_adapter(
+          *m.feed, *m.clock, devices::CameraOptions{o.camera_flip_horizontal});
     }
 #else
     (void)microphone_slot;

@@ -282,4 +282,54 @@ OBSUNIX_TEST(recording_start_follows_what_the_encoder_can_do) {
   app.client->issue(StopRecording{});
 }
 
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+
+// A camera frame that is red on its left half and blue on its right half must
+// reach the preview the same way round: nothing between the device and the
+// studio mirrors the picture.
+OBSUNIX_TEST(a_camera_picture_keeps_its_left_and_right_all_the_way_to_the_preview) {
+  auto backend = std::make_shared<obsunix::devices::testing::FakeBackend>();
+  CompositionOptions options;
+  options.make_camera = [backend](VideoSink& video, AudioSink&) {
+    obsunix::devices::DeviceAdapterDeps deps;
+    deps.slot = SourceSlot::Camera;
+    deps.backend = backend;
+    deps.video = &video;
+    return std::unique_ptr<CaptureAdapter>(obsunix::devices::make_device_adapter(std::move(deps)));
+  };
+  App app(std::move(options));
+  app.client->issue(SetLayout{Layout::CameraOnly});
+  app.client->issue(SelectSource{SourceSlot::Camera, std::string("cam")});
+  app.client->pump();
+  REQUIRE_EQ(app.state().source(SourceSlot::Camera).status, SourceStatus::Active);
+
+  constexpr std::uint32_t W = 64, H = 36;  // 16:9, the canvas aspect
+  std::vector<std::byte> px(std::size_t{W} * H * 4);
+  for (std::uint32_t y = 0; y < H; ++y) {
+    for (std::uint32_t x = 0; x < W; ++x) {
+      auto* p = px.data() + (std::size_t{y} * W + x) * 4;
+      const bool left = x < W / 2;
+      p[0] = std::byte{left ? std::uint8_t{0} : std::uint8_t{255}};  // B
+      p[1] = std::byte{0};                                           // G
+      p[2] = std::byte{left ? std::uint8_t{255} : std::uint8_t{0}};  // R
+      p[3] = std::byte{255};
+    }
+  }
+  VideoFrame frame;
+  frame.width = W;
+  frame.height = H;
+  frame.format = PixelFormat::Bgra8;
+  frame.planes[0] = {0, W * 4};
+  frame.storage = std::make_shared<MemoryFrameStorage>(std::move(px));
+  backend->listener(0)->video(frame);
+
+  app.tick(milliseconds(100));
+  auto preview = app.composition->preview().take();
+  REQUIRE(preview.has_value());
+  CHECK(is_color(*preview, 40, 90, 0xFF0000));   // left is red
+  CHECK(is_color(*preview, 280, 90, 0x0000FF));  // right is blue
+}
+
+#endif  // OBSUNIX_APP_HAVE_DEVICES
+
 #endif  // OBSUNIX_APP_HAVE_MEDIA

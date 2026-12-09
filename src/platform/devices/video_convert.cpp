@@ -1,6 +1,7 @@
 #include "obsunix/devices/video_convert.hpp"
 
 #include <algorithm>
+#include <utility>
 
 #ifdef OBSUNIX_DEVICES_HAVE_TURBOJPEG
 #include <turbojpeg.h>
@@ -46,6 +47,17 @@ void nv12_to_bgra(const std::uint8_t* y, std::size_t y_stride, const std::uint8_
     for (std::uint32_t x = 0; x < width; ++x) {
       const std::uint8_t* c = chroma + (x & ~1u);
       put(out + x * 4, luma[x] - 16, c[0] - 128, c[1] - 128);
+    }
+  }
+}
+
+void flip_horizontal_4bpp(std::uint8_t* pixels, std::size_t stride, std::uint32_t width,
+                          std::uint32_t height) {
+  for (std::uint32_t row = 0; row < height; ++row) {
+    auto* left = pixels + row * stride;
+    auto* right = left + (std::size_t{width} - 1) * 4;
+    for (; left < right; left += 4, right -= 4) {
+      for (int k = 0; k < 4; ++k) std::swap(left[k], right[k]);
     }
   }
 }

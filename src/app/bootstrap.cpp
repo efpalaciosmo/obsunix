@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
@@ -278,13 +279,23 @@ int run_backends(std::ostream& out) {
   return 0;
 }
 
+// Options that come from the environment, so they can be set for an installed
+// package with `flatpak override --env=`. OBSUNIX_CAMERA_FLIP=1 mirrors the
+// camera picture, for a webcam whose firmware delivers it mirrored.
+CompositionOptions options_from_environment() {
+  CompositionOptions options;
+  const char* flip = std::getenv("OBSUNIX_CAMERA_FLIP");
+  options.camera_flip_horizontal = flip && std::strcmp(flip, "0") != 0 && *flip != '\0';
+  return options;
+}
+
 int run_studio_window(std::ostream& err) {
   if (!ui::studio_window_available()) {
     err << "obsunix: this build has no studio window (Wayland/EGL development files were "
            "missing). Run `obsunix --backends` to see what is built.\n";
     return 1;
   }
-  auto app = Composition::create({});
+  auto app = Composition::create(options_from_environment());
   app->set_fault_observer([&err](const Reason& reason) {
     err << "obsunix: encoding stopped: " << reason.message << '\n';
   });

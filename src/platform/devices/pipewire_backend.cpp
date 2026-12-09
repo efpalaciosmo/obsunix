@@ -214,10 +214,10 @@ class Capture final : public DeviceStream {
  public:
   Capture(SourceSlot slot, std::string device_id, std::string label, const Clock& clock,
           std::shared_ptr<CameraPortal> portal, std::shared_ptr<std::atomic<bool>> access_granted,
-          std::weak_ptr<DeviceListener> listener)
+          bool flip_horizontal, std::weak_ptr<DeviceListener> listener)
       : slot_(slot), device_id_(std::move(device_id)), label_(std::move(label)), clock_(clock),
         portal_(std::move(portal)), access_granted_(std::move(access_granted)),
-        listener_(std::move(listener)),
+        flip_horizontal_(flip_horizontal), listener_(std::move(listener)),
         worker_([this] { start(); }) {}
 
   ~Capture() override {
@@ -575,6 +575,10 @@ class Capture final : public DeviceStream {
       }
     }
 
+    if (flip_horizontal_) {
+      flip_horizontal_4bpp(reinterpret_cast<std::uint8_t*>(out.data()), std::size_t{w} * 4, w, h);
+    }
+
     MediaTime pts = clock_.now();
     if (const auto* hdr = static_cast<const spa_meta_header*>(
             spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(spa_meta_header)))) {
@@ -607,6 +611,7 @@ class Capture final : public DeviceStream {
   const Clock& clock_;
   std::shared_ptr<CameraPortal> portal_;
   std::shared_ptr<std::atomic<bool>> access_granted_;
+  const bool flip_horizontal_;
   std::weak_ptr<DeviceListener> listener_;
 
   pw_thread_loop* loop_ = nullptr;
@@ -631,8 +636,9 @@ class Capture final : public DeviceStream {
 
 class Backend final : public DeviceBackend {
  public:
-  Backend(SourceSlot slot, const Clock& clock, std::shared_ptr<CameraPortal> portal)
-      : slot_(slot), clock_(clock), portal_(std::move(portal)),
+  Backend(SourceSlot slot, const Clock& clock, std::shared_ptr<CameraPortal> portal,
+          bool flip_horizontal = false)
+      : slot_(slot), clock_(clock), portal_(std::move(portal)), flip_horizontal_(flip_horizontal),
         camera_access_(std::make_shared<std::atomic<bool>>(false)) {}
 
   std::vector<DeviceInfo> list() override {
@@ -664,7 +670,7 @@ class Backend final : public DeviceBackend {
       }
     }
     return std::make_shared<Capture>(slot_, device_id, std::move(label), clock_, portal_,
-                                     camera_access_, std::move(listener));
+                                     camera_access_, flip_horizontal_, std::move(listener));
   }
 
  private:
@@ -701,6 +707,7 @@ class Backend final : public DeviceBackend {
   const SourceSlot slot_;
   const Clock& clock_;
   std::shared_ptr<CameraPortal> portal_;
+  const bool flip_horizontal_;
   std::shared_ptr<std::atomic<bool>> camera_access_;  // shared with the captures
   std::mutex mu_;
   std::unique_ptr<Directory> directory_;
@@ -713,8 +720,10 @@ std::shared_ptr<DeviceBackend> make_pipewire_microphone_backend(const Clock& clo
 }
 
 std::shared_ptr<DeviceBackend> make_pipewire_camera_backend(const Clock& clock,
-                                                            std::shared_ptr<CameraPortal> portal) {
-  return std::make_shared<Backend>(SourceSlot::Camera, clock, std::move(portal));
+                                                            std::shared_ptr<CameraPortal> portal,
+                                                            CameraOptions options) {
+  return std::make_shared<Backend>(SourceSlot::Camera, clock, std::move(portal),
+                                   options.flip_horizontal);
 }
 
 }  // namespace obsunix::devices
