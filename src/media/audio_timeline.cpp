@@ -1,0 +1,152 @@
+#include "obsunix/media/audio_timeline.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace obsunix::media {
+
+AudioTimeline::AudioTimeline(std::uint32_t sample_rate, std::uint32_t chunk_frames,
+                             std::uint32_t prefill_frames, std::uint32_t max_buffer_frames)
+    : rate_(sample_rate),
+      chunk_frames_(chunk_frames),
+      prefill_frames_(prefill_frames),
+      max_buffer_frames_(std::max(max_buffer_frames, prefill_frames + chunk_frames)) {}
+
+void AudioTimeline::set_mic(MicSettings mic) {
+  std::lock_guard lock(mutex_);
+  mic_ = mic;
+}
+
+void AudioTimeline::reset() {
+  std::lock_guard lock(mutex_);
+  fifo_.clear();
+  primed_ = false;
+  src_rate_ = 0;
+  src_pos_ = 0.0;
+  have_prev_ = false;
+}
+
+void AudioTimeline::push(const AudioBlock& block) {
+  const auto in = block.interleaved();
+  const std::uint32_t channels = channel_count(block.layout);
+  if (block.sample_rate == 0 || block.frame_count == 0 ||
+      in.size() < std::size_t{block.frame_count} * channels) {
+    return;  // malformed block: treated like missing input
+  }
+
+  // Convert to stereo at rate_ outside the lock, except for resampler state.
+  std::lock_guard lock(mutex_);
+  stats_.frames_received += block.frame_count;
+  if (src_rate_ != block.sample_rate) {
+    src_rate_ = block.sample_rate;
+    src_pos_ = 0.0;
+    have_prev_ = false;
+  }
+
+  auto frame_at = [&](std::size_t i, float out[2]) {
+    if (channels == 1) {
+      out[0] = out[1] = in[i];
+    } else {
+      out[0] = in[i * 2];
+      out[1] = in[i * 2 + 1];
+    }
+  };
+
+  if (src_rate_ == rate_) {
+    for (std::size_t i = 0; i < block.frame_count; ++i) {
+      float f[2];
+      frame_at(i, f);
+      fifo_.push_back(f[0]);
+      fifo_.push_back(f[1]);
+    }
+  } else {
+    // Streaming linear resampler. Position 0 is the carried-over previous
+    // sample; position n is the n-th input sample of this block.
+    const double step = static_cast<double>(src_rate_) / rate_;
+    const std::size_t n = block.frame_count;
+    float cur[2] = {0, 0};
+    auto sample = [&](std::size_t k, float out[2]) {  // k in [0, n]; 0 = previous
+      if (k == 0) {
+        out[0] = prev_[0];
+        out[1] = prev_[1];
+      } else {
+        frame_at(k - 1, out);
+      }
+    };
+    if (!have_prev_) {
+      frame_at(0, prev_);
+      have_prev_ = true;
+    }
+    while (src_pos_ < static_cast<double>(n)) {
+      const auto k = static_cast<std::size_t>(src_pos_);
+      const auto frac = static_cast<float>(src_pos_ - static_cast<double>(k));
+      float a[2], b[2];
+      sample(k, a);
+      sample(k + 1, b);
+      cur[0] = a[0] + (b[0] - a[0]) * frac;
+      cur[1] = a[1] + (b[1] - a[1]) * frac;
+      fifo_.push_back(cur[0]);
+      fifo_.push_back(cur[1]);
+      src_pos_ += step;
+    }
+    src_pos_ -= static_cast<double>(n);
+    frame_at(n - 1, prev_);
+  }
+
+  // Bound the latency: discard the oldest audio beyond the limit.
+  const std::size_t max_samples = std::size_t{max_buffer_frames_} * 2;
+  if (fifo_.size() > max_samples) {
+    const std::size_t keep = std::size_t{prefill_frames_} * 2;
+    const std::size_t drop = fifo_.size() - keep;
+    fifo_.erase(fifo_.begin(), fifo_.begin() + static_cast<std::ptrdiff_t>(drop));
+    stats_.overflow_frames += drop / 2;
+  }
+}
+
+AudioBlock AudioTimeline::pull(MediaTime pts) {
+  auto samples = std::make_shared<std::vector<float>>(std::size_t{chunk_frames_} * 2, 0.0f);
+  MicSettings mic;
+  bool real = false;
+  {
+    std::lock_guard lock(mutex_);
+    mic = mic_;
+    ++stats_.chunks_pulled;
+    const std::size_t need = std::size_t{chunk_frames_} * 2;
+    if (!primed_ && fifo_.size() >= std::size_t{prefill_frames_} * 2 && !fifo_.empty()) primed_ = true;
+    if (primed_) {
+      if (fifo_.size() >= need) {
+        std::copy_n(fifo_.begin(), need, samples->begin());
+        fifo_.erase(fifo_.begin(), fifo_.begin() + static_cast<std::ptrdiff_t>(need));
+        real = true;
+      } else {
+        // Ran dry: use what is left, pad with silence, and rebuffer.
+        std::copy(fifo_.begin(), fifo_.end(), samples->begin());
+        real = !fifo_.empty();
+        fifo_.clear();
+        primed_ = false;
+        ++stats_.underruns;
+      }
+    }
+    if (!real) ++stats_.silent_chunks;
+  }
+
+  AudioBlock chunk;
+  chunk.sample_rate = rate_;
+  chunk.layout = ChannelLayout::Stereo;
+  chunk.frame_count = chunk_frames_;
+  chunk.pts = pts;
+  chunk.samples = std::move(samples);
+  return apply_mic_settings(chunk, mic);
+}
+
+MicSettings AudioTimeline::mic() const {
+  std::lock_guard lock(mutex_);
+  return mic_;
+}
+
+AudioStats AudioTimeline::stats() const {
+  std::lock_guard lock(mutex_);
+  return stats_;
+}
+
+}  // namespace obsunix::media
