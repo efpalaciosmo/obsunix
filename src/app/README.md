@@ -10,7 +10,7 @@ Composition root and entry point. Contract revision used: `obsunix-contract/1`. 
 | P3 media engine | frames and blocks in via `SourceFeed`, scene and sources via `CoreMediaBinder`, preview into `PreviewMailbox`, engine as `PacketDistributor` | `composition.cpp` |
 | P6 studio | `run_studio(core, clock, preview, config)`; `open_folder` hook via `xdg-open` | `bootstrap.cpp` |
 
-Not integrated (stand-ins that fail with a message naming the packet; the plug-in points are `CompositionOptions` factories): camera and microphone (P2), recording (P4), streaming (P5), Flatpak (P8). The studio's mic meter (`StudioConfig::mic_level`) is unset until P2 provides a level.
+Integrated: the camera and microphone (P2, by default; `Composition::mic_level()` feeds the studio's meter). Not integrated (stand-ins that fail with a message naming the packet; the plug-in points are `CompositionOptions` factories): recording (P4), streaming (P5).
 
 ## Entry point
 

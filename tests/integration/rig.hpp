@@ -95,6 +95,7 @@ struct App {
 
   explicit App(CompositionOptions options = {}) {
     options.clock = &clock;
+    options.desktop_devices = false;  // never open the real camera or microphone
     options.portal = portal;
     options.receivers = receivers;
     options.media_config.run_thread = false;  // the test drives the media clock

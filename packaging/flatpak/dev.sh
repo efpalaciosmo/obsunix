@@ -16,7 +16,7 @@ root=$(cd "$here/../.." && pwd -P)
 sdk=org.gnome.Sdk//51
 
 sandbox() {
-  flatpak run --filesystem="$root" --socket=wayland --device=dri --share=network \
+  flatpak run --filesystem="$root" --filesystem=xdg-run/pipewire-0 --socket=wayland --device=dri --share=network \
     --command=sh "$sdk" -c "cd '$root' && $*"
 }
 
@@ -25,7 +25,7 @@ build() {
 }
 
 case "${1:-shell}" in
-  shell) exec flatpak run --filesystem="$root" --socket=wayland --device=dri --share=network \
+  shell) exec flatpak run --filesystem="$root" --filesystem=xdg-run/pipewire-0 --socket=wayland --device=dri --share=network \
            --command=bash "$sdk" -c "cd '$root' && exec bash" ;;
   build) build ;;
   test)  shift; build; sandbox "meson test -C build-flatpak --print-errorlogs $*" ;;

@@ -14,6 +14,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,11 @@ struct CompositionOptions {
   // Used by --self-check, which must not touch the desktop.
   bool desktop_backends = true;
 
+  // false: the camera and microphone are "unavailable" stand-ins even with
+  // desktop_backends, unless a factory below supplies them. For tests that
+  // inject their own screen backend and must not open real devices.
+  bool desktop_devices = true;
+
   // Run the media engine (only when it is built into this binary).
   bool media = true;
   media::MediaConfig media_config;
@@ -46,7 +52,8 @@ struct CompositionOptions {
 
   // Where the remaining packets plug in. Each factory runs once, after the
   // media engine exists, and receives what the adapter needs from it.
-  //   P2: camera and microphone: video/audio sinks to deliver into.
+  //   P2: camera and microphone: video/audio sinks to deliver into. Left unset,
+  //       the desktop's devices (devices::make_desktop_*_adapter) are used.
   //   P4/P5: recording and streaming: the engine as PacketDistributor.
   // An unset factory leaves an "unavailable" stand-in that says which packet is
   // missing. Output adapters are wrapped by the encoder guard (output_guard.hpp).
@@ -69,6 +76,11 @@ class Composition {
   Core& core();
   Clock& clock();
   PreviewMailbox& preview();
+
+  // The microphone's input level in 0..1 for the studio's meter, or empty when
+  // no microphone is open (or the adapter has no level). Cheap; call it from
+  // the UI thread while drawing.
+  std::optional<float> mic_level() const;
 
   // Null when this binary has no media engine or it could not start.
   media::MediaEngine* engine();

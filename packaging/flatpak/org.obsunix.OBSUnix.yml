@@ -23,11 +23,13 @@ finish-args:
   - --device=dri
   # RTMP(S) to the one live destination.
   - --share=network
-  # Microphone. P2 may move this to the PipeWire socket; see README.md.
-  - --socket=pulseaudio
-  # Screen and window capture, camera, and file selection go through desktop
+  # Microphone: P2 reads audio sources from PipeWire, so the sandbox gets its
+  # socket (and nothing else of the host's filesystem).
+  - --filesystem=xdg-run/pipewire-0
+  # Screen and window capture, the camera, and file selection go through desktop
   # portals, which need no permission here. Deliberately absent: x11, host and
-  # home filesystem access, session-bus access beyond portals.
+  # home filesystem access, session-bus access beyond portals, the pulseaudio
+  # socket, and raw /dev/video access.
 
 modules:
   - name: obsunix

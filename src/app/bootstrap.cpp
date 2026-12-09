@@ -11,6 +11,9 @@
 #include <thread>
 
 #include "composition.hpp"
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+#include "obsunix/devices/devices.hpp"
+#endif
 #include "obsunix/obsunix.hpp"
 #include "studio.hpp"
 
@@ -32,9 +35,13 @@ class TextObserver final : public StateObserver {
 };
 
 void print_usage(std::ostream& out) {
-  out << "usage: obsunix [--backends | --encode-check | --self-check | --version | --help]\n"
+  out << "usage: obsunix [--backends | --devices | --mic-check | --encode-check | --self-check |\n"
+         "                --version | --help]\n"
          "  (no option)     open the studio window\n"
          "  --backends      show which parts of the application are built and wired\n"
+         "  --devices       list the cameras and microphones this process can reach\n"
+         "  --mic-check     open the default microphone for one second and count what it\n"
+         "                  delivers (records nothing)\n"
          "  --encode-check  encode two seconds of a synthetic scene with the installed\n"
          "                  encoders and check the packets (needs no desktop)\n"
          "  --self-check    run the core against stand-in backends\n";
@@ -163,6 +170,104 @@ int run_encode_check(std::ostream&, std::ostream& err) {
 }
 #endif
 
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+class NullSinks final : public VideoSink, public AudioSink {
+ public:
+  void on_video_frame(SourceSlot, SessionId, const VideoFrame&) override {}
+  void on_audio_block(SessionId, const AudioBlock& b) override {
+    std::lock_guard lock(mu);
+    ++blocks;
+    frames += b.frame_count;
+  }
+  std::mutex mu;
+  int blocks = 0;
+  std::uint64_t frames = 0;
+};
+
+class OpenWaiter final : public CaptureEvents {
+ public:
+  void opened(SessionId, SourceDescriptor d) override { finish(1, "opened: " + d.label); }
+  void cancelled(SessionId) override { finish(2, "cancelled"); }
+  void failed(SessionId, Reason r) override { finish(2, "failed: " + r.message); }
+  void lost(SessionId, Reason r) override { finish(2, "lost: " + r.message); }
+  int wait(std::chrono::seconds limit, std::string& what) {
+    for (auto end = std::chrono::steady_clock::now() + limit; std::chrono::steady_clock::now() < end;) {
+      {
+        std::lock_guard lock(mu_);
+        if (state_ != 0) {
+          what = what_;
+          return state_;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return 0;
+  }
+
+ private:
+  void finish(int state, std::string what) {
+    std::lock_guard lock(mu_);
+    state_ = state;
+    what_ = std::move(what);
+  }
+  std::mutex mu_;
+  int state_ = 0;
+  std::string what_;
+};
+
+int run_devices(std::ostream& out, std::ostream&) {
+  SteadyClock clock;
+  NullSinks sinks;
+  auto mic = devices::make_desktop_microphone_adapter(sinks, clock);
+  auto cam = devices::make_desktop_camera_adapter(sinks, clock);
+  const auto mics = mic->list_sources(SourceSlot::Microphone);
+  out << "microphones: " << mics.size() << '\n';
+  for (const auto& d : mics) out << "  " << d.label << "  [" << d.device_id << "]\n";
+  // The camera list is the portal's answer: a single entry until the user has
+  // granted access (opening it is what asks).
+  const auto cams = cam->list_sources(SourceSlot::Camera);
+  out << "cameras: " << cams.size() << '\n';
+  for (const auto& d : cams) out << "  " << d.label << "  [" << d.device_id << "]\n";
+  return 0;
+}
+
+int run_mic_check(std::ostream& out, std::ostream& err) {
+  SteadyClock clock;
+  NullSinks sinks;
+  auto mic = devices::make_desktop_microphone_adapter(sinks, clock);
+  OpenWaiter waiter;
+  mic->open(OpenRequest{SourceSlot::Microphone, SessionId{1}, std::nullopt}, waiter);
+  std::string what;
+  if (waiter.wait(std::chrono::seconds(5), what) != 1) {
+    err << "mic-check: " << (what.empty() ? "timed out opening the microphone" : what) << '\n';
+    mic->close(SessionId{1});
+    return 1;
+  }
+  std::this_thread::sleep_for(std::chrono::seconds(1));
+  int blocks;
+  std::uint64_t frames;
+  {
+    std::lock_guard lock(sinks.mu);
+    blocks = sinks.blocks;
+    frames = sinks.frames;
+  }
+  mic->close(SessionId{1});
+  out << what << "\naudio in 1 s: " << blocks << " blocks, " << frames << " frames\n";
+  const bool ok = frames >= 24000;  // half the nominal 48000 leaves room for start-up
+  out << (ok ? "mic-check ok" : "mic-check FAILED") << '\n';
+  return ok ? 0 : 1;
+}
+#else
+int run_devices(std::ostream&, std::ostream& err) {
+  err << "devices: this build has no device support (libpipewire was missing)\n";
+  return 1;
+}
+int run_mic_check(std::ostream&, std::ostream& err) {
+  err << "mic-check: this build has no device support (libpipewire was missing)\n";
+  return 1;
+}
+#endif
+
 int run_backends(std::ostream& out) {
   auto app = Composition::create({});
   for (const auto& line : app->describe()) out << line << '\n';
@@ -186,6 +291,7 @@ int run_studio_window(std::ostream& err) {
 
   ui::StudioConfig config;
   config.hooks.open_folder = open_folder;
+  config.mic_level = [&app] { return app->mic_level(); };
   const auto exit = ui::run_studio(app->core(), app->clock(), app->preview(), config);
   if (!exit.ok) {
     err << "obsunix: " << exit.error << '\n';
@@ -197,7 +303,7 @@ int run_studio_window(std::ostream& err) {
 }  // namespace
 
 int run(int argc, const char* const* argv, std::ostream& out, std::ostream& err) {
-  enum class Mode { Studio, Backends, EncodeCheck, SelfCheck } mode = Mode::Studio;
+  enum class Mode { Studio, Backends, Devices, MicCheck, EncodeCheck, SelfCheck } mode = Mode::Studio;
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--version")) {
       out << "obsunix " << OBSUNIX_VERSION << " (" << kContractRevision << ")\n";
@@ -211,6 +317,10 @@ int run(int argc, const char* const* argv, std::ostream& out, std::ostream& err)
       mode = Mode::SelfCheck;
     } else if (!std::strcmp(argv[i], "--backends")) {
       mode = Mode::Backends;
+    } else if (!std::strcmp(argv[i], "--devices")) {
+      mode = Mode::Devices;
+    } else if (!std::strcmp(argv[i], "--mic-check")) {
+      mode = Mode::MicCheck;
     } else if (!std::strcmp(argv[i], "--encode-check")) {
       mode = Mode::EncodeCheck;
     } else {
@@ -222,6 +332,8 @@ int run(int argc, const char* const* argv, std::ostream& out, std::ostream& err)
   switch (mode) {
     case Mode::SelfCheck: return run_self_check(out, err);
     case Mode::Backends: return run_backends(out);
+    case Mode::Devices: return run_devices(out, err);
+    case Mode::MicCheck: return run_mic_check(out, err);
     case Mode::EncodeCheck: return run_encode_check(out, err);
     case Mode::Studio: return run_studio_window(err);
   }

@@ -2,6 +2,9 @@
 
 #include <mutex>
 
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+#include "obsunix/devices/devices.hpp"
+#endif
 #include "obsunix/screencast/screencast.hpp"
 #include "obsunix/screencast/screencast_adapter.hpp"
 #include "output_guard.hpp"
@@ -30,6 +33,7 @@ struct Composition::Impl {
   std::unique_ptr<CaptureAdapter> screen;
   std::unique_ptr<CaptureAdapter> camera;
   std::unique_ptr<CaptureAdapter> microphone;
+  std::function<std::optional<float>()> mic_level;  // set when the microphone has a level
   std::unique_ptr<RecordingAdapter> recording;
   std::unique_ptr<StreamingAdapter> streaming;
   std::unique_ptr<GuardedRecording> guarded_recording;
@@ -109,13 +113,34 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
     m.screen = screencast::make_desktop_screencast_adapter(m.feed.get(), *m.clock);
   }
 
-  auto capture_or_stub = [&](auto& factory, const char* what) -> std::unique_ptr<CaptureAdapter> {
-    if (o.desktop_backends && factory) return factory(*m.feed, *m.feed);
+  auto stub = [&](const char* what) -> std::unique_ptr<CaptureAdapter> {
     return std::make_unique<UnavailableCapture>(std::string(what) +
                                                 " capture is not integrated in this build");
   };
-  m.camera = capture_or_stub(o.make_camera, "Camera");
-  m.microphone = capture_or_stub(o.make_microphone, "Microphone");
+  // A factory wins; otherwise the desktop's own device (P2) when it is built
+  // and allowed; otherwise a stand-in that says why.
+  auto make_capture = [&](auto& factory, bool microphone_slot,
+                          const char* what) -> std::unique_ptr<CaptureAdapter> {
+    if (!o.desktop_backends) return stub(what);
+    if (factory) return factory(*m.feed, *m.feed);
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+    if (o.desktop_devices) {
+      if (microphone_slot) return devices::make_desktop_microphone_adapter(*m.feed, *m.clock);
+      return devices::make_desktop_camera_adapter(*m.feed, *m.clock);
+    }
+#else
+    (void)microphone_slot;
+#endif
+    return stub(what);
+  };
+  m.camera = make_capture(o.make_camera, false, "Camera");
+  m.microphone = make_capture(o.make_microphone, true, "Microphone");
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+  // Any P2 adapter, built here or injected, can report the input level.
+  if (auto* mic = dynamic_cast<devices::DeviceAdapter*>(m.microphone.get())) {
+    m.mic_level = [mic] { return mic->level(); };
+  }
+#endif
 
   // ---- output adapters, guarded by the encoder ------------------------------
   EncoderCheck check = [impl = &m]() -> std::expected<std::string, Reason> {
@@ -170,10 +195,19 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
                       (support.pipewire ? "built" : "NOT built (libpipewire missing)"));
   }
   if (o.desktop_backends) {
-    m.notes.push_back(o.make_camera ? "camera: integrated"
-                                    : "camera: not integrated (packet P2 is missing)");
-    m.notes.push_back(o.make_microphone ? "microphone: integrated"
-                                        : "microphone: not integrated (packet P2 is missing)");
+    auto device_note = [&](const char* what, bool injected) {
+      if (injected) return std::string(what) + ": integrated (injected)";
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+      if (o.desktop_devices) {
+        const auto support = devices::backend_support();
+        return std::string(what) + ": PipeWire " + (support.pipewire ? "built" : "NOT built") +
+               ", camera portal " + (support.portal ? "built" : "NOT built (GIO missing)");
+      }
+#endif
+      return std::string(what) + ": stand-in (device backends disabled or not built)";
+    };
+    m.notes.push_back(device_note("camera", static_cast<bool>(o.make_camera)));
+    m.notes.push_back(device_note("microphone", static_cast<bool>(o.make_microphone)));
     m.notes.push_back(o.make_recording ? "recording: integrated"
                                        : "recording: not integrated (packet P4 is missing)");
     m.notes.push_back(o.make_streaming ? "streaming: integrated"
@@ -181,6 +215,10 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
   }
 
   return std::unique_ptr<Composition>(new Composition(std::move(impl)));
+}
+
+std::optional<float> Composition::mic_level() const {
+  return impl_->mic_level ? impl_->mic_level() : std::nullopt;
 }
 
 Composition::~Composition() {

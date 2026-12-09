@@ -1,7 +1,8 @@
 # P7 integration tests: the application assembled through Composition with
 # substitute portal and PipeWire backends. They reuse the P1 fakes
-# (tests/screencast) and the pixel helpers of the media tests (tests/media).
-integration_inc = include_directories('../screencast', '../media')
+# (tests/screencast), the pixel helpers of the media tests (tests/media), and
+# the P2 fake device backend (tests/devices).
+integration_inc = include_directories('../screencast', '../media', '../devices')
 
 integration_tests = executable(
   'obsunix-integration-tests',

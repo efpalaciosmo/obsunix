@@ -13,7 +13,8 @@ Where each piece the application needs comes from. Nothing is taken from the hos
 | GStreamer core, base, good, bad (`appsrc`, `appsink`, `videoconvert`, `audioresample`, `h264parse`, `aacparse`) | runtime | P3 encoder graph |
 | **H.264 encoder `x264enc`** | `org.freedesktop.Platform.codecs-extra//26.08-extra`, an extension the runtime declares; Flatpak installs it with the runtime | P3 video encoding |
 | **AAC encoder `avenc_aac`** and the H.264/AAC decoders | `gst-libav` in the runtime | P3 audio encoding, decoding in tests |
-| PipeWire client library | runtime | P1 frames from the shared screen |
+| PipeWire client library | runtime | P1 frames from the shared screen, P2 microphone and camera |
+| libturbojpeg | runtime | P2 Motion-JPEG webcams |
 | GIO / GDBus | runtime | P1 portal flow |
 | Wayland, EGL, xkbcommon, wayland-cursor, FreeType, fontconfig | runtime | P6 window |
 | Mesa/GL | `org.freedesktop.Platform.GL` | P6 rendering (`--device=dri`) |
@@ -36,7 +37,7 @@ flatpak run org.obsunix.OBSUnix        # the studio
 flatpak run org.obsunix.OBSUnix --backends | --encode-check | --self-check
 ```
 
-`--backends` lists what is wired and which encoders the sandbox has. `--encode-check` runs the media engine for two seconds on a synthetic scene and verifies headers, a keyframe, and the video and audio packet counts: the packaged encoding evidence until a recording adapter (P4) exists.
+`--backends` lists what is wired and which encoders the sandbox has. `--devices` lists the microphones and cameras this process can reach; `--mic-check` opens the default microphone for a second and counts what arrives (records nothing). `--encode-check` runs the media engine for two seconds on a synthetic scene and verifies headers, a keyframe, and the video and audio packet counts: the packaged encoding evidence until a recording adapter (P4) exists.
 
 ## Permissions (`finish-args`)
 
@@ -45,9 +46,9 @@ flatpak run org.obsunix.OBSUnix --backends | --encode-check | --self-check
 | `--socket=wayland` | The window is a native Wayland client. No X11 and no X11 fallback: the first target is niri on Wayland. |
 | `--device=dri` | EGL/GLES rendering. |
 | `--share=network` | RTMP(S) to the one live destination. |
-| `--socket=pulseaudio` | Microphone, **provisional**: P2 decides. A native PipeWire client would use `--filesystem=xdg-run/pipewire-0` instead; the camera needs no permission (portal). |
+| `--filesystem=xdg-run/pipewire-0` | Microphone: P2 reads audio sources from PipeWire (one client library for screen, camera and audio). It is as broad as the PulseAudio socket; there is no microphone portal to narrow it, so the PulseAudio socket is not granted as well. The camera needs no permission: it goes through the Camera portal, which asks the user the first time. |
 
-Absent on purpose: host or home filesystem, X11, session or system bus access, `--talk-name`. Screen and window capture, the camera, and file selection go through portals, which need no permission. `tests/packaging/check.sh` fails if a broader permission appears.
+Absent on purpose: host or home filesystem (only the PipeWire socket), the PulseAudio socket, `/dev/video*`, X11, session or system bus access, `--talk-name`. Screen and window capture, the camera, and file selection go through portals, which need no permission. `tests/packaging/check.sh` fails if a broader permission appears.
 
 ## Decisions that are not mine to make
 
@@ -69,6 +70,7 @@ On this host (Fedora atomic, niri on Wayland, portal v5 with the GNOME backend),
 
 - A real screen share into the preview, a monitor and an individual window on niri (needs a person at the picker).
 - Window contents, input, and scaling in the sandbox; only that it starts.
-- Camera, microphone, recording, streaming and publishing (P2, P4, P5 do not exist yet): the packaged recording and the permission choices for them are still open.
+- The camera in the installed package: the Camera portal asks the first time the installed app id opens it. The microphone is checked in the package (`--mic-check`).
+- Recording, streaming and publishing (P4 and P5 do not exist yet): the packaged recording and the permission choices for them are still open.
 - Installation from a repository on a machine without the dev setup. The package was installed from the local build repository; that the codec extension is pulled in automatically relies on the runtime's metadata, and was not exercised on a clean machine.
 - GPU encoders and `org.freedesktop.Platform.openh264`.

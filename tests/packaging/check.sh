@@ -29,12 +29,17 @@ fi
 
 echo "permissions"
 perms=$(flatpak info --show-permissions "$app")
-for forbidden in 'filesystems=' 'x11' 'fallback-x11' 'devices=all' 'session-bus' 'system-bus' \
+for forbidden in 'x11' 'fallback-x11' 'devices=all' 'session-bus' 'system-bus' 'pulseaudio' \
                  'ssh-auth' 'gpg-agent' 'dbus-access' 'talk-name'; do
   if printf '%s\n' "$perms" | grep -q "$forbidden"; then fail "no $forbidden"; else pass "no $forbidden"; fi
 done
 printf '%s\n' "$perms" | grep -q 'sockets=.*wayland' && pass "wayland socket" || fail "wayland socket"
 printf '%s\n' "$perms" | grep -q 'shared=.*network' && pass "network (RTMP)" || fail "network (RTMP)"
+# The only filesystem access is the PipeWire socket (microphone). Anything else,
+# in particular home or host, is a broader permission than the package needs.
+fs=$(printf '%s\n' "$perms" | sed -n 's/^filesystems=//p' | tr -d ';')
+if [ "$fs" = "xdg-run/pipewire-0" ]; then pass "filesystem access is only the PipeWire socket"; \
+else fail "filesystem access is only the PipeWire socket (got: $fs)"; fi
 
 echo "application"
 v=$(flatpak run "$app" --version 2>/dev/null)
@@ -42,9 +47,20 @@ case "$v" in "obsunix "*) pass "starts: $v" ;; *) fail "starts (got: $v)" ;; esa
 flatpak run "$app" --self-check >/dev/null 2>&1 && pass "self-check" || fail "self-check"
 
 backends=$(flatpak run "$app" --backends 2>/dev/null)
-for want in 'portal built' 'PipeWire built' 'studio window: built' 'media engine: running'; do
+for want in 'portal built' 'PipeWire built' 'studio window: built' 'media engine: running' \
+            'camera: PipeWire built' 'microphone: PipeWire built'; do
   printf '%s\n' "$backends" | grep -q "$want" && pass "backends: $want" || fail "backends: $want"
 done
+
+echo "camera and microphone"
+devs=$(flatpak run "$app" --devices 2>/dev/null)
+printf '%s\n' "$devs" | grep -q '^microphones: [1-9]' && pass "microphones visible from the sandbox ($(printf '%s\n' "$devs" | sed -n 's/^microphones: //p'))" \
+  || skip "microphones visible from the sandbox" "none found: no PipeWire access or no microphone"
+printf '%s\n' "$devs" | grep -q '^cameras: [1-9]' && pass "camera offered through the portal" \
+  || skip "camera offered through the portal" "the portal reports no camera"
+mc=$(flatpak run "$app" --mic-check 2>&1)
+printf '%s\n' "$mc" | grep -q 'mic-check ok' && pass "microphone delivers audio ($(printf '%s\n' "$mc" | grep 'audio in' | tr -s ' '))" \
+  || { fail "microphone delivers audio"; printf '%s\n' "$mc" | sed 's/^/          /'; }
 
 echo "codecs and media plugins in the sandbox"
 for element in x264enc avenc_aac h264parse aacparse appsrc appsink videoconvert audioresample avdec_h264 avdec_aac; do

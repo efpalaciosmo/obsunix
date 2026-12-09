@@ -4,6 +4,10 @@
 
 #include <chrono>
 
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+#include "fake_backend.hpp"
+#include "obsunix/devices/device_adapter.hpp"
+#endif
 #include "obsunix/testing/mini_test.hpp"
 #include "rig.hpp"
 #include "unavailable.hpp"
@@ -44,10 +48,49 @@ OBSUNIX_TEST(composition_names_the_missing_packet_for_each_unintegrated_part) {
   CHECK(app.state().stream.reason->message.find("P5") != std::string::npos);
 
   const auto lines = app.composition->describe();
-  bool says_p2 = false;
-  for (const auto& l : lines) says_p2 = says_p2 || l.find("P2") != std::string::npos;
-  CHECK(says_p2);
+  bool says_p4 = false, says_p5 = false, says_microphone = false;
+  for (const auto& l : lines) {
+    says_p4 = says_p4 || l.find("P4") != std::string::npos;
+    says_p5 = says_p5 || l.find("P5") != std::string::npos;
+    says_microphone = says_microphone || l.find("microphone: stand-in") != std::string::npos;
+  }
+  CHECK(says_p4);
+  CHECK(says_p5);
+  CHECK(says_microphone);  // the rig keeps the real devices closed
 }
+
+#ifdef OBSUNIX_APP_HAVE_DEVICES
+
+OBSUNIX_TEST(an_injected_p2_microphone_reports_its_level_and_its_loss_through_the_composition) {
+  auto backend = std::make_shared<obsunix::devices::testing::FakeBackend>();
+  CompositionOptions options;
+  options.make_microphone = [backend](VideoSink&, AudioSink& audio) {
+    obsunix::devices::DeviceAdapterDeps deps;
+    deps.slot = SourceSlot::Microphone;
+    deps.backend = backend;
+    deps.audio = &audio;
+    return std::unique_ptr<CaptureAdapter>(obsunix::devices::make_device_adapter(std::move(deps)));
+  };
+  App app(std::move(options));
+  CHECK(!app.composition->mic_level().has_value());  // nothing open yet
+
+  app.client->issue(SelectSource{SourceSlot::Microphone, std::string("usb-mic")});
+  app.client->pump();
+  CHECK_EQ(app.state().source(SourceSlot::Microphone).status, SourceStatus::Active);
+  REQUIRE(app.composition->mic_level().has_value());
+
+  // A full-scale tone shows on the meter the studio draws.
+  backend->listener(0)->audio(obsunix::devices::testing::sine_block(1024, 1.0f));
+  CHECK(app.composition->mic_level().value_or(0.0f) > 0.95f);
+
+  // Unplugging the microphone marks that source unavailable and clears the meter.
+  backend->listener(0)->ended({ErrorKind::Unavailable, "The microphone was disconnected"});
+  app.client->pump();
+  CHECK_EQ(app.state().source(SourceSlot::Microphone).status, SourceStatus::Unavailable);
+  CHECK_EQ(app.state().source(SourceSlot::Microphone).reason->kind, ErrorKind::InputLost);
+}
+
+#endif
 
 #ifdef OBSUNIX_APP_HAVE_MEDIA
 
