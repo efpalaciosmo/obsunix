@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -175,8 +176,10 @@ void RtmpTestServer::accept_loop() {
     const int fd = ::accept(listen_fd_, nullptr, nullptr);
     if (fd < 0) continue;
     std::lock_guard l(mu_);
-    ++snap_.connections;
-    handlers_.emplace_back([this, fd] { serve(fd); });
+    const int connection = ++snap_.connections;
+    accepted_.push_back(std::chrono::steady_clock::now());
+    open_fds_.push_back(fd);
+    handlers_.emplace_back([this, fd, connection] { serve(fd, connection); });
   }
 }
 
@@ -190,6 +193,16 @@ std::vector<MediaMessage> RtmpTestServer::media() const {
   return media_;
 }
 
+std::vector<std::chrono::steady_clock::time_point> RtmpTestServer::connection_times() const {
+  std::lock_guard l(mu_);
+  return accepted_;
+}
+
+void RtmpTestServer::drop_connections() {
+  std::lock_guard l(mu_);
+  for (const int fd : open_fds_) ::shutdown(fd, SHUT_RDWR);
+}
+
 bool RtmpTestServer::wait_for(bool (*pred)(const ServerSnapshot&), int timeout_ms) const {
   const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
   while (std::chrono::steady_clock::now() < end) {
@@ -199,9 +212,10 @@ bool RtmpTestServer::wait_for(bool (*pred)(const ServerSnapshot&), int timeout_m
   return pred(snapshot());
 }
 
-std::vector<std::uint8_t> RtmpTestServer::flv() const {
+std::vector<std::uint8_t> RtmpTestServer::flv(int connection) const {
   Bytes out{'F', 'L', 'V', 1, 0x05, 0, 0, 0, 9, 0, 0, 0, 0};
   for (const auto& m : media()) {
+    if (connection != 0 && m.connection != connection) continue;
     const std::size_t n = m.payload.size();
     out.push_back(m.video ? 9 : 8);
     out.push_back(n >> 16); out.push_back(n >> 8); out.push_back(n);
@@ -214,8 +228,13 @@ std::vector<std::uint8_t> RtmpTestServer::flv() const {
   return out;
 }
 
-void RtmpTestServer::serve(int fd) {
-  auto closed = [&] { ::close(fd); };
+void RtmpTestServer::serve(int fd, int connection) {
+  const ServerMode mode = mode_;
+  auto closed = [&] {
+    std::lock_guard l(mu_);
+    std::erase(open_fds_, fd);
+    ::close(fd);
+  };
   auto read_exact = [&](std::uint8_t* p, std::size_t n) {
     while (n) {
       pollfd pf{fd, POLLIN, 0};
@@ -235,7 +254,7 @@ void RtmpTestServer::serve(int fd) {
     return true;
   };
 
-  if (mode_ == ServerMode::SilentHandshake) {
+  if (mode == ServerMode::SilentHandshake) {
     while (!stopping_) {
       std::uint8_t b[256];
       pollfd pf{fd, POLLIN, 0};
@@ -287,7 +306,7 @@ void RtmpTestServer::serve(int fd) {
     }
     if (st.type == 8 || st.type == 9) {
       std::lock_guard l(mu_);
-      media_.push_back({st.type == 9, st.ts, st.data});
+      media_.push_back({st.type == 9, st.ts, st.data, connection, std::chrono::steady_clock::now()});
       ++snap_.media_messages;
       ++media_count;
       return true;
@@ -307,7 +326,7 @@ void RtmpTestServer::serve(int fd) {
         snap_.connect_seen = true;
         if (v.size() > 2) snap_.app = v[2].props.count("app") ? v[2].props.at("app") : "";
       }
-      if (mode_ == ServerMode::RejectConnect) {
+      if (mode == ServerMode::RejectConnect) {
         Bytes b;
         amf_string(b, "_error"); amf_number(b, txn); amf_null(b);
         b.push_back(0x03);
@@ -345,8 +364,8 @@ void RtmpTestServer::serve(int fd) {
         snap_.publish_seen = true;
         if (v.size() > 3) snap_.publish_name = v[3].str;
       }
-      if (mode_ == ServerMode::SilentPublish) return true;
-      if (mode_ == ServerMode::RejectPublish) {
+      if (mode == ServerMode::SilentPublish) return true;
+      if (mode == ServerMode::RejectPublish) {
         // Some peers echo the rejected publish name in their response.
         return status("error", "NetStream.Publish.BadName",
                       "Publish name rejected: " + (v.size() > 3 ? v[3].str : std::string{}));
@@ -362,11 +381,11 @@ void RtmpTestServer::serve(int fd) {
   };
 
   while (!stopping_) {
-    if (mode_ == ServerMode::StopReading && publishing) {
+    if (mode == ServerMode::StopReading && publishing) {
       while (!stopping_) std::this_thread::sleep_for(std::chrono::milliseconds(20));
       break;
     }
-    if (mode_ == ServerMode::DropAfterMedia && media_count >= drop_after_ && publishing) {
+    if (mode == ServerMode::DropAfterMedia && media_count >= drop_after_ && publishing) {
       ::shutdown(fd, SHUT_RDWR);
       break;
     }

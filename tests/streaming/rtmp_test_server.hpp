@@ -4,12 +4,14 @@
 // just enough of RTMP (simple handshake, chunk streams, AMF0 commands) to be a
 // publish target, records every audio and video message it receives, and can
 // misbehave on purpose: refuse the application, refuse the publish, never
-// answer, stop reading, or drop the connection.
+// answer, stop reading, or drop the connection. A test can also cut the open
+// connections and change how the next ones are treated.
 //
 // Nothing here is a general RTMP server and nothing leaves the loopback
 // interface. The key it is given by tests is synthetic.
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -33,6 +35,8 @@ struct MediaMessage {
   bool video = false;
   std::uint32_t timestamp = 0;  // milliseconds, absolute
   std::vector<std::uint8_t> payload;
+  int connection = 0;  // which accepted connection sent it, from 1
+  std::chrono::steady_clock::time_point arrived;
 };
 
 struct ServerSnapshot {
@@ -59,17 +63,24 @@ class RtmpTestServer {
 
   ServerSnapshot snapshot() const;
   std::vector<MediaMessage> media() const;
-  // The received messages as an FLV file, ready for a demuxer.
-  std::vector<std::uint8_t> flv() const;
+  // The received messages as an FLV file, ready for a demuxer. A connection
+  // number selects what that connection sent; 0 takes everything.
+  std::vector<std::uint8_t> flv(int connection = 0) const;
+  // When each connection was accepted.
+  std::vector<std::chrono::steady_clock::time_point> connection_times() const;
+  // How connections accepted from now on are treated.
+  void set_mode(ServerMode mode) { mode_ = mode; }
+  // Closes every open connection, as a network cut would. Still listening.
+  void drop_connections();
   // Wait helper for tests.
   bool wait_for(bool (*pred)(const ServerSnapshot&), int timeout_ms) const;
 
  private:
   struct Connection;
   void accept_loop();
-  void serve(int fd);
+  void serve(int fd, int connection);
 
-  ServerMode mode_;
+  std::atomic<ServerMode> mode_;
   std::size_t drop_after_;
   int listen_fd_ = -1;
   std::uint16_t port_ = 0;
@@ -80,6 +91,7 @@ class RtmpTestServer {
   std::vector<MediaMessage> media_;
   std::vector<std::thread> handlers_;
   std::vector<int> open_fds_;
+  std::vector<std::chrono::steady_clock::time_point> accepted_;
 };
 
 }  // namespace obsunix::streaming::testing

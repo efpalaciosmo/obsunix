@@ -1,10 +1,8 @@
-#include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <condition_variable>
-#include <mutex>
 #include <thread>
 
+#include "event_log.hpp"
 #include "flv_decode.hpp"
 #include "obsunix/media/engine.hpp"
 #include "obsunix/streaming/rtmp_streaming.hpp"
@@ -22,39 +20,6 @@ namespace {
 
 constexpr SessionId kScreen{11}, kMic{13};
 constexpr const char* kKey = "synthetic-test-key-0123";
-
-struct EventLog final : StreamEvents {
-  struct Event {
-    SessionId session;
-    std::string state;
-    std::optional<Reason> reason;
-  };
-  std::mutex mu;
-  std::condition_variable cv;
-  std::vector<Event> events;
-
-  void live(SessionId id) override { push({id, "live", {}}); }
-  void stopped(SessionId id) override { push({id, "stopped", {}}); }
-  void failed(SessionId id, Reason reason) override { push({id, "failed", std::move(reason)}); }
-
-  void push(Event e) {
-    {
-      std::lock_guard lock(mu);
-      events.push_back(std::move(e));
-    }
-    cv.notify_all();
-  }
-
-  bool wait(std::size_t count, std::chrono::milliseconds timeout = 5s) {
-    std::unique_lock lock(mu);
-    return cv.wait_for(lock, timeout, [&] { return events.size() >= count; });
-  }
-
-  std::vector<Event> snapshot() {
-    std::lock_guard lock(mu);
-    return events;
-  }
-};
 
 MediaConfig config() {
   MediaConfig c;
@@ -189,20 +154,29 @@ OBSUNIX_TEST(rejected_publish_reports_failure_and_allows_manual_retry) {
   check_terminal(log.snapshot().back(), second.session, "stopped");
 }
 
-OBSUNIX_TEST(disconnect_during_publish_reports_failure_for_the_live_session) {
+OBSUNIX_TEST(disconnect_during_publish_reconnects_with_the_real_engine_until_stopped) {
   RtmpTestServer server(ServerMode::DropAfterMedia, 35);
   REQUIRE(server.ok());
   Rig rig;
   EventLog log;
-  auto adapter = make_rtmp_streaming(*rig.engine, fast_options());
+  auto options = fast_options();
+  options.reconnect_initial_delay = 100ms;
+  auto adapter = make_rtmp_streaming(*rig.engine, options);
   const auto req = request(server);
   adapter->start(req, log);
-  REQUIRE(log.wait(2));
+  REQUIRE(log.wait_state(req.session, "live", 2));
   const auto events = log.snapshot();
-  check_terminal(events.front(), req.session, "live");
-  check_terminal(events.back(), req.session, "failed");
-  REQUIRE(events.back().reason.has_value());
-  CHECK(events.back().reason->message.find(kKey) == std::string::npos);
+  REQUIRE(events.size() >= 3);
+  check_terminal(events[0], req.session, "live");
+  check_terminal(events[1], req.session, "reconnecting");
+  REQUIRE(events[1].reason.has_value());
+  CHECK(events[1].reason->message.find(kKey) == std::string::npos);
+  CHECK(server.snapshot().connections >= 2);
+  adapter->stop(req.session);
+  REQUIRE(log.wait_state(req.session, "stopped"));
+  // The second connection stands on its own: configuration, keyframe, media.
+  const auto decoded = decode_flv(server.flv(2));
+  CHECK(!decoded.pictures.empty());
 }
 
 OBSUNIX_TEST(stop_while_awaiting_publish_acknowledgement_cancels_the_connection) {
