@@ -2,9 +2,8 @@
 #
 # Links every component that is built: the screen capture adapter (P1), the
 # media core and, with GStreamer, the media engine (P3), and the studio shell
-# (P6), and the camera and microphone (P2). Components that are not integrated
-# yet (recording: P4; streaming: P5) are "unavailable" stand-ins; their factories
-# plug into CompositionOptions (composition.hpp), not into this file.
+# (P6), the camera and microphone (P2), and the recording (P4) and streaming
+# (P5) adapters when their dependencies are available.
 app_deps = [obsunix_core_dep, obsunix_screencast_dep, obsunix_media_core_dep, obsunix_ui_dep]
 app_args = ['-DOBSUNIX_VERSION="@0@"'.format(meson.project_version())]
 
@@ -16,6 +15,16 @@ endif
 if is_variable('obsunix_media_dep')
   app_deps += obsunix_media_dep
   app_args += '-DOBSUNIX_APP_HAVE_MEDIA'
+endif
+
+if is_variable('obsunix_recording_dep')
+  app_deps += obsunix_recording_dep
+  app_args += '-DOBSUNIX_APP_HAVE_RECORDING'
+endif
+
+if is_variable('obsunix_streaming_dep')
+  app_deps += obsunix_streaming_dep
+  app_args += '-DOBSUNIX_APP_HAVE_STREAMING'
 endif
 
 obsunix_app_lib = static_library(

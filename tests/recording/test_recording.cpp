@@ -360,6 +360,7 @@ OBSUNIX_TEST(recording_repeated_recordings_get_distinct_files_even_in_the_same_s
   REQUIRE(adapter != nullptr);
 
   std::set<fs::path> paths;
+  fs::path first;
   for (std::uint64_t n = 1; n <= 3; ++n) {
     adapter->start(request(n, dir.path), events);
     distributor.feed(fixture_packets());
@@ -367,6 +368,11 @@ OBSUNIX_TEST(recording_repeated_recordings_get_distinct_files_even_in_the_same_s
     REQUIRE(events.wait_final(SessionId{n}));
     const auto last = events.final_of(SessionId{n});
     CHECK_EQ(last.what, std::string("saved"));
+    if (n == 1) {
+      first = last.path;
+    } else {
+      CHECK_EQ(last.path.stem().string(), first.stem().string() + "-" + std::to_string(n));
+    }
     paths.insert(last.path);
   }
   CHECK_EQ(paths.size(), std::size_t{3});
@@ -378,9 +384,6 @@ OBSUNIX_TEST(recording_repeated_recordings_get_distinct_files_even_in_the_same_s
     CHECK(probe.opened);
     CHECK(probe.frames.size() >= 85);
   }
-  // A file that already exists is never overwritten.
-  const auto stamped = *paths.begin();
-  CHECK(stamped.filename().string().find("-2") == std::string::npos);
 }
 
 OBSUNIX_TEST(recording_a_save_folder_that_cannot_be_written_fails_without_leaving_files) {
@@ -481,7 +484,7 @@ OBSUNIX_TEST(recording_a_disk_error_mid_recording_keeps_the_file_and_reports_it_
   rlimit old{};
   ::getrlimit(RLIMIT_FSIZE, &old);
   rlimit limit = old;
-  limit.rlim_cur = 40'000;
+  limit.rlim_cur = 16'000;
   ::setrlimit(RLIMIT_FSIZE, &limit);
 
   adapter->start(request(1, dir.path), events);
@@ -511,7 +514,7 @@ OBSUNIX_TEST(recording_a_stalled_disk_never_blocks_the_source_and_fails_the_reco
   std::atomic<bool> release{false};
 
   RecordingOptions options;
-  options.queue_limit_bytes = 200'000;  // far less than the 3 s of media below
+  options.queue_limit_bytes = 64'000;  // smaller than the 12 s of encoded media below
   options.finalize_timeout = milliseconds(300);
   options.before_write = [&] {
     // The disk works for the first chunks, then stops answering.
@@ -526,10 +529,10 @@ OBSUNIX_TEST(recording_a_stalled_disk_never_blocks_the_source_and_fails_the_reco
 
   // The engine keeps its pace for the whole time the disk is stalled.
   const auto began = std::chrono::steady_clock::now();
-  rig.run(seconds(3));
+  rig.run(seconds(12));
   rig.engine->stop();  // flushes the encoder; all packets are handed to the sinks
   const auto spent = std::chrono::steady_clock::now() - began;
-  std::printf("    engine ran 3 s of media in %lld ms with the disk stalled\n",
+  std::printf("    engine ran 12 s of media in %lld ms with the disk stalled\n",
               static_cast<long long>(std::chrono::duration_cast<milliseconds>(spent).count()));
   CHECK(spent < seconds(15));
 
@@ -540,8 +543,8 @@ OBSUNIX_TEST(recording_a_stalled_disk_never_blocks_the_source_and_fails_the_reco
     if (p.codec_config) continue;
     (p.track == TrackKind::Video ? video : audio)++;
   }
-  CHECK(video >= 85);
-  CHECK(audio >= 130);
+  CHECK(video >= 350);
+  CHECK(audio >= 550);
 
   // The recording ends as a local failure that names the partial file.
   std::this_thread::sleep_for(milliseconds(600));  // longer than finalize_timeout

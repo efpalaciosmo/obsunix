@@ -19,6 +19,7 @@ constexpr float kGainStep = 0.05f;
 StudioController::StudioController(SubmitFn submit, const Clock& clock, StudioHooks hooks)
     : submit_(std::move(submit)), clock_(clock), hooks_(std::move(hooks)) {
   ui_.can_open_folder = static_cast<bool>(hooks_.open_folder);
+  ui_.can_choose_recording_folder = static_cast<bool>(hooks_.choose_recording_folder);
 }
 
 // ---------------------------------------------------------------- state ----
@@ -105,6 +106,19 @@ bool StudioController::tick() {
   return false;
 }
 
+void StudioController::recording_folder_chosen(std::filesystem::path folder, std::string error) {
+  if (!ui_.choosing_recording_folder) return;
+  ui_.choosing_recording_folder = false;
+  if (!error.empty()) {
+    ui_.notice = Notice{std::move(error), Tone::Warn};
+  } else if (!folder.empty()) {
+    const auto current = snapshot_.recording.location.string();
+    ui_.location = {current, current.size(), false};
+    submit(SetRecordingLocation{std::move(folder)});
+  }
+  mark();
+}
+
 void StudioController::set_mic_level(std::optional<float> level) {
   if (level) level = std::clamp(*level, 0.0f, 1.0f);
   if (level != ui_.mic_level) {
@@ -149,7 +163,7 @@ bool StudioController::close_ready() const { return ui_.closing && snapshot_.out
 // -------------------------------------------------------------- actions ----
 
 void StudioController::start_recording() {
-  if (ui_.pending.recording_start) return;
+  if (ui_.pending.recording_start || ui_.choosing_recording_folder) return;
   if (ui_.location.dirty && !ui_.location.text.empty()) {
     submit(SetRecordingLocation{ui_.location.text});
     ui_.location.dirty = false;
@@ -247,6 +261,13 @@ void StudioController::activate(ControlId id) {
       }
       break;
     }
+    case Action::ChooseRecordingFolder:
+      if (const auto button = view().recording.choose_folder; button && button->enabled) {
+        ui_.choosing_recording_folder = true;
+        mark();
+        hooks_.choose_recording_folder();
+      }
+      break;
     case Action::OpenFolder:
       if (hooks_.open_folder && snapshot_.recording.saved_path) {
         hooks_.open_folder(snapshot_.recording.saved_path->parent_path());

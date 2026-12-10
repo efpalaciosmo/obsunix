@@ -1,3 +1,5 @@
+#include <arpa/inet.h>
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -70,7 +72,8 @@ std::expected<Destination, std::string> parse_endpoint(std::string_view endpoint
     const auto close = authority.find(']');
     if (close == std::string_view::npos) return Error("The destination has an invalid host");
     d.host = std::string(authority.substr(1, close - 1));
-    if (d.host.empty() || d.host.find_first_not_of("0123456789abcdefABCDEF:.") != std::string::npos) {
+    in6_addr ip{};
+    if (inet_pton(AF_INET6, d.host.c_str(), &ip) != 1) {
       return Error("The destination has an invalid host");
     }
     auto after = authority.substr(close + 1);
@@ -91,10 +94,11 @@ std::expected<Destination, std::string> parse_endpoint(std::string_view endpoint
   }
 
   d.port = d.secure ? 443 : 1935;
-  if (!port_text.empty() || (authority.size() && authority.back() == ':')) {
+  if (!authority.empty() && authority.back() == ':') return Error("The destination has an invalid port");
+  if (!port_text.empty()) {
     unsigned value = 0;
     const auto [end, ec] = std::from_chars(port_text.data(), port_text.data() + port_text.size(), value);
-    if (port_text.empty() || ec != std::errc{} || end != port_text.data() + port_text.size() ||
+    if (ec != std::errc{} || end != port_text.data() + port_text.size() ||
         value == 0 || value > 65535) {
       return Error("The destination has an invalid port");
     }

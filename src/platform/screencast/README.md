@@ -25,7 +25,7 @@ auto screen = obsunix::screencast::make_desktop_screencast_adapter(&video_sink, 
 | `include/obsunix/screencast/portal.hpp` | `PortalClient`/`PortalListener`: the portal flow as one async request with one outcome. |
 | `include/obsunix/screencast/stream_receiver.hpp` | `StreamReceiver`/`StreamListener`: one PipeWire node, negotiated format, frames. |
 | `gdbus_portal.cpp` | Portal client over GIO (needs `gio-2.0`). |
-| `pipewire_receiver.cpp` | PipeWire receiver (needs `libpipewire-0.3`). |
+| `pipewire_receiver.cpp`, `screen_frame_pool.hpp` | PipeWire receiver and reusable backing memory for frame copies. |
 
 ## Behavior
 
@@ -45,7 +45,7 @@ auto screen = obsunix::screencast::make_desktop_screencast_adapter(&video_sink, 
 
 - The portal picker always chooses the source. `list_sources` returns nothing and `OpenRequest::device_id` is ignored for the screen slot. Restore tokens are not used.
 - `stream.pipewire_object_serial` stays unset: the portal does not report it, and the node id has a different role.
-- Frames are memory-backed (`SPA_DATA_MemPtr`/`MemFd`), requested as BGRx, BGRA, RGBx, or RGBA, and copied once into `MemoryFrameStorage`. DMA-BUF is not offered. For BGRx and RGBx the fourth byte is padding, not alpha (`StreamFormat::padding_alpha`); the contract's `PixelFormat` has no X variants, so composition must ignore alpha for these frames. Cropping metadata and cursor metadata are not applied (the cursor is embedded when the portal supports it).
+- Frames are requested as BGRx, BGRA, RGBx, or RGBA. Linear DMA-BUFs are mapped and copied into CPU memory; plain memory (`SPA_DATA_MemPtr`/`MemFd`) follows the same copy path. The receiver keeps at most one spare allocation for the current frame size. A copy can outlive the PipeWire buffer and is reusable only after every consumer releases it. For BGRx and RGBx the fourth byte is padding (`StreamFormat::padding_alpha`), which composition ignores. Cropping and cursor metadata are not applied; the cursor is embedded when the portal supports it.
 - `pts` is the buffer header timestamp (CLOCK_MONOTONIC, the same timeline as `SteadyClock`); a buffer without one is stamped with `clock.now()` on arrival. Conversion onto the shared media timeline remains P3's.
 - When several frames are queued, only the newest is delivered.
 - `PortalRequest::parent_window` is empty until the shell can supply a window identifier (P6/P8).
@@ -58,5 +58,6 @@ build/tests/screencast/obsunix-screencast-tests --list
 ```
 
 - `test_adapter.cpp`: the adapter against fake portal and PipeWire backends and, in one case, the real `Core` — success, denial, cancellation, share lost, stream lost, failure before open, `close` at each phase, late callbacks after `close`, descriptor closure, replacement, destruction with open sessions, other slots.
+- `test_frame_pool.cpp`: frame copies stay intact while referenced, including through a resize and receiver destruction. A buffer released on another thread can be reused.
 - `test_gdbus_portal.cpp`: the real GDBus client against `mock_portal.hpp`, a scriptable portal service on a private peer-to-peer connection (no bus daemon or desktop needed) — request order and options, source types and cursor mode limited to what the portal advertises, returned file descriptor, user cancel, refusal, close during the picker, `Session.Closed`, missing service, concurrent flows, destruction with a pending picker.
 - `probe.cpp` (`obsunix-screencast-probe`): manual host check. It shows the real picker, then counts frames. It is not a registered test.

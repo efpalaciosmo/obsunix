@@ -37,7 +37,7 @@ std::string video_encoder_description(const std::string& element, const EncoderC
   } else if (element == "openh264enc") {
     s << " bitrate=" << c.video_bitrate_kbps * 1000u << " gop-size=" << c.keyframe_interval_frames
       << " rate-control=bitrate enable-frame-skip=false";
-  } else if (element == "vah264enc") {  // not yet evaluated on hardware
+  } else if (element == "vah264enc") {
     s << " bitrate=" << c.video_bitrate_kbps << " key-int-max=" << c.keyframe_interval_frames
       << " b-frames=0";
   } else if (element == "nvh264enc") {  // not yet evaluated on hardware
@@ -264,9 +264,17 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
     << (c.blocking ? "true" : "false") << (c.blocking ? "" : " leaky-type=downstream")
     << " max-bytes=" << frame_bytes * 4
     << " caps=video/x-raw,format=BGRA,width=" << c.width << ",height=" << c.height
-    << ",framerate=" << c.fps << "/1"
-    << " ! videoconvert ! video/x-raw,format=I420 ! "
-    << video_encoder_description(info.video_element, c)
+    << ",framerate=" << c.fps << "/1";
+  if (info.video_element == "vah264enc") {
+    // VA-API takes NV12, not the I420 used by the software encoders. Keep the
+    // converted picture on the GPU when the matching postprocessor is present.
+    d << (element_exists("vapostproc")
+              ? " ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12"
+              : " ! videoconvert ! video/x-raw,format=NV12");
+  } else {
+    d << " ! videoconvert ! video/x-raw,format=I420";
+  }
+  d << " ! " << video_encoder_description(info.video_element, c)
     << " ! h264parse ! video/x-h264,stream-format=avc,alignment=au"
        " ! appsink name=vsink sync=false emit-signals=false "
     << "appsrc name=asrc format=time is-live=false do-timestamp=false block="

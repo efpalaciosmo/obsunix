@@ -14,11 +14,11 @@
 
 #include <atomic>
 #include <cerrno>
-#include <cstring>
 #include <mutex>
 #include <optional>
 #include <string>
-#include <vector>
+
+#include "screen_frame_pool.hpp"
 
 namespace obsunix::screencast {
 namespace {
@@ -285,7 +285,7 @@ class Receiver final : public StreamReceiver {
       const off_t real = ::lseek(fd, 0, SEEK_END);  // the buffer's true size
       if (real <= 0) return;
       available = static_cast<std::size_t>(real);
-      if (offset + needed > available) return;
+      if (offset > available || needed > available - offset) return;
       mapped_size = available;
       mapped = ::mmap(nullptr, mapped_size, PROT_READ, MAP_SHARED, fd, 0);
       if (mapped == MAP_FAILED) return;
@@ -307,10 +307,9 @@ class Receiver final : public StreamReceiver {
         ::munmap(mapped, size);
       }
     } unmap{mapped, mapped_size, fd, synced};
-    if (!base || offset + needed > available) return;  // unmapped or inconsistent buffer
+    if (!base || offset > available || needed > available - offset) return;
 
-    std::vector<std::byte> copy(needed);
-    std::memcpy(copy.data(), static_cast<const std::uint8_t*>(base) + offset, needed);
+    auto storage = frame_pool_.copy({static_cast<const std::byte*>(base) + offset, needed});
 
     MediaTime pts = clock_.now();
     if (const auto* h = static_cast<const spa_meta_header*>(
@@ -326,7 +325,7 @@ class Receiver final : public StreamReceiver {
     frame.format = format_->pixel_format;
     frame.pts = pts;
     frame.planes[0] = {0, stride};
-    frame.storage = std::make_shared<MemoryFrameStorage>(std::move(copy));
+    frame.storage = std::move(storage);
     if (auto l = listener_.lock()) l->frame(frame);
   }
 
@@ -356,6 +355,7 @@ class Receiver final : public StreamReceiver {
   spa_hook stream_hook_{};
   std::atomic<bool> stopping_{false};
   std::optional<StreamFormat> format_;
+  ScreenFramePool frame_pool_;
   bool announced_ = false;
   bool dmabuf_ = false;
   std::atomic<bool> ended_{false};

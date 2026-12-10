@@ -8,9 +8,10 @@ Composition root and entry point. Contract revision used: `obsunix-contract/1`. 
 | --- | --- | --- |
 | P1 screen capture | `make_desktop_screencast_adapter` (or injected portal/PipeWire backends) as `CoreAdapters::screen` | `composition.cpp` |
 | P3 media engine | frames and blocks in via `SourceFeed`, scene and sources via `CoreMediaBinder`, preview into `PreviewMailbox`, engine as `PacketDistributor` | `composition.cpp` |
+| P2 camera and microphone | Desktop adapters with PipeWire; microphone level feeds the studio meter | `composition.cpp` |
+| P4 recording | `recording::make_recording` writes the shared encoder's output to Matroska | `bootstrap.cpp` |
+| P5 streaming | `streaming::make_rtmp_streaming` publishes the shared encoder's output to one destination | `bootstrap.cpp` |
 | P6 studio | `run_studio(core, clock, preview, config)`; `open_folder` hook via `xdg-open` | `bootstrap.cpp` |
-
-Integrated: the camera and microphone (P2, by default; `Composition::mic_level()` feeds the studio's meter). Not integrated (stand-ins that fail with a message naming the packet; the plug-in points are `CompositionOptions` factories): recording (P4), streaming (P5).
 
 ## Entry point
 
@@ -38,41 +39,25 @@ capture adapters --frames--> SourceFeed --> MediaEngine --preview--> PreviewMail
 - **No engine, no encoding.** Without GStreamer headers the binary has no media engine: screen capture still opens but nothing is composed or previewed, and outputs report that nothing can be encoded. `--backends` says so.
 - Engine faults are printed to stderr (`obsunix: encoding stopped: …`) as well as failing the outputs.
 
-## Plugging in the remaining packets
-
-In `bootstrap.cpp`, set the factory on the `CompositionOptions` passed to `Composition::create`, and link the packet's `<component>_dep` in `meson.build`:
-
-```cpp
-options.make_microphone = [](VideoSink& v, AudioSink& a) { return p2::make_microphone(a); };  // P2
-options.make_recording  = [](PacketDistributor& d) { return p4::make_recording(d); };         // P4
-options.make_streaming  = [](PacketDistributor& d) { return p5::make_streaming(d); };         // P5
-```
-
-The names are illustrative; use the packets' real entry points. P4/P5 adapters call `distributor.attach(...)` in `start()` and `detach(...)` before finalizing, as P3's README describes.
+The studio and `obsunix --backends` use the same production factories. Integration fixtures inject their own factories through `CompositionOptions`. Meson links each adapter when its build dependencies are available.
 
 ## Tests
 
 ```sh
-meson test -C build --suite integration --print-errorlogs
+packaging/flatpak/dev.sh test --suite integration --suite app
 ```
 
 `tests/integration/test_guards.cpp`: the guards in front of fake outputs through the real core (missing encoder, healthy recording, fault on an active output only, recording and stream failing independently, key not in the failure, idle fault).
 `tests/integration/test_composition.cpp`: the application with substitute portal and stream backends and a manual media clock: stand-in failures name the missing packet; screen pixels reach the preview; replacement keeps the new first frame; a cancelled replacement keeps the picture; losing the share blanks the preview; layout and mic commands reach the engine; removing the source and destroying the app close the portal session; recording start follows encoder availability (and, where an H.264 and an AAC encoder exist, receives headers, a keyframe and audio from the engine).
 
-## Milestones (see docs/integration.md)
+`tests/integration/test_concurrent_outputs.cpp` runs both production adapters on a single media engine with a synthetic screen and a loopback RTMP endpoint. The fixture drops a live connection, then continues and decodes the Matroska recording. A second case supplies an invalid recording location and checks that the endpoint continues receiving media.
 
-| Milestone | Status |
-| --- | --- |
-| First recording | **Not reached.** Needs P2 (microphone) and P4 (recording). Screen capture → core → engine → preview is integrated and tested with substitutes. |
-| Packaged recording, live destination, concurrent outputs | Not started (P8, P5, P4/P5). The guard's independent-failure rules are tested with fakes. |
-| Complete MVP | Not reached. |
+## Desktop acceptance
 
-## Checks that need more than this build host had
+Run `packaging/flatpak/build.sh` and `tests/packaging/check.sh` for the installed Flatpak. On niri, open the studio with `flatpak run org.obsunix.OBSUnix`.
 
-Verified headlessly: composition, state-to-engine wiring, preview pixels, replacement, loss, close and shutdown, guards, and both build configurations (full, and host-only with no GStreamer or Wayland development files).
+1. Select a monitor through the screen portal and a microphone, and confirm that the preview and level meter respond. Replace the monitor with a window, cancel a subsequent replacement, and check that the selected window stays visible. Grant camera access and check all three layouts.
+2. Select a recording folder through the file portal. Record, mute the mic, switch layouts, and stop. Open the saved file and check picture, audio, mute, and layout timing. Make a second recording to the same folder and verify that both files remain.
+3. With a controlled RTMP(S) test endpoint, confirm publishing and receive audio and video while recording at the same time. Interrupt the endpoint, then confirm that the recording continues and finalizes. Try a failing recording location while streaming and confirm that the receiver continues to get media. Stop each output independently.
 
-Not verified:
-
-- The studio window running against the composition on niri, and a real screen share into the preview. It needs a person at the desktop and `libpipewire` at build and run time.
-- Encoding end to end through the composition: the build host had no AAC encoder (`avenc_aac`, `fdkaacenc`, `voaacenc`), so the encoded half of `recording_start_follows_what_the_encoder_can_do` prints a note and returns early. P3's own engine tests fail there for the same reason (7 of 14).
-- Preview-to-file correspondence, hidden-window output continuity, and every item that needs P2, P4, P5 or P8.
+These desktop steps require a person at the picker and an authorized recording folder. Use a synthetic stream key with the controlled endpoint.

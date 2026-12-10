@@ -77,9 +77,9 @@ Probe probe_file(const std::filesystem::path& path) {
   const std::string launch =
       "filesrc location=\"" + path.string() +
       "\" ! matroskademux name=d "
-      "d.video_0 ! decodebin ! videoconvert ! video/x-raw,format=BGRA ! appsink name=v sync=false max-buffers=0 "
-      "d.audio_0 ! decodebin ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,channels=2,rate=48000 ! "
-      "appsink name=a sync=false max-buffers=0";
+      "d.video_0 ! queue ! decodebin ! videoconvert ! video/x-raw,format=BGRA ! appsink name=v sync=false async=false wait-on-eos=false max-buffers=0 "
+      "d.audio_0 ! queue ! decodebin ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,channels=2,rate=48000 ! "
+      "appsink name=a sync=false async=false wait-on-eos=false max-buffers=0";
   GError* err = nullptr;
   GstElement* pipeline = gst_parse_launch(launch.c_str(), &err);
   if (!pipeline) {

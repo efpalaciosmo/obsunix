@@ -269,7 +269,7 @@ void RtmpTestServer::serve(int fd) {
   bool publishing = false;
 
   auto reply_command = [&](std::uint32_t stream, const Bytes& body) { return send_message(fd, 3, 20, stream, body); };
-  auto status = [&](const char* level, const char* code, const char* desc) {
+  auto status = [&](const char* level, const char* code, const std::string& desc) {
     Bytes b;
     amf_string(b, "onStatus"); amf_number(b, 0); amf_null(b);
     b.push_back(0x03);
@@ -347,7 +347,9 @@ void RtmpTestServer::serve(int fd) {
       }
       if (mode_ == ServerMode::SilentPublish) return true;
       if (mode_ == ServerMode::RejectPublish) {
-        return status("error", "NetStream.Publish.BadName", "Publish name rejected");
+        // Some peers echo the rejected publish name in their response.
+        return status("error", "NetStream.Publish.BadName",
+                      "Publish name rejected: " + (v.size() > 3 ? v[3].str : std::string{}));
       }
       publishing = true;
       return status("status", "NetStream.Publish.Start", "Publishing");

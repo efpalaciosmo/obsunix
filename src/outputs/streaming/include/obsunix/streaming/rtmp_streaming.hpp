@@ -61,9 +61,9 @@ struct RtmpOptions {
   bool accept_untrusted_certificates = false;
 };
 
-// Reports whether the GStreamer elements the output needs are installed
-// (flvmux, rtmp2sink, and TLS support for rtmps://). When false, the adapter
-// from make_rtmp_streaming fails every start with Unavailable and this reason.
+// Returns a reason if the required GStreamer elements are missing. The adapter
+// reports Unavailable with that reason; secure destinations also require a GLib
+// TLS backend.
 std::optional<std::string> rtmp_backend_problem();
 
 // `distributor` must outlive the adapter. The adapter attaches itself to

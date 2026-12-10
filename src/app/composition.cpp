@@ -238,6 +238,10 @@ Composition::~Composition() {
 #ifdef OBSUNIX_APP_HAVE_MEDIA
   if (m.engine) m.engine->stop();
 #endif
+  // Keep the guards and core alive until the adapters have joined their
+  // workers. A pending output can still report a terminal event on exit.
+  m.streaming.reset();
+  m.recording.reset();
 }
 
 Core& Composition::core() { return *impl_->core; }

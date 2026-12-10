@@ -42,6 +42,7 @@ struct StudioHooks {
   // Reveals a saved recording's folder. Unset hides the "Open folder" button;
   // the desktop integration (portal OpenURI in a sandbox) belongs to the host.
   std::function<void(const std::filesystem::path& folder)> open_folder;
+  std::function<void()> choose_recording_folder;
 };
 
 class StudioController final : public StateObserver {
@@ -68,6 +69,8 @@ class StudioController final : public StateObserver {
   void pointer_leave();
 
   // ---- host feeds ----
+  // Completes a chooser request on the studio thread. Empty path means canceled.
+  void recording_folder_chosen(std::filesystem::path folder, std::string error = {});
   void set_mic_level(std::optional<float> level);
   void set_preview_drops(std::uint64_t drops);
   // Advances time-driven text (elapsed counters). Returns true if the view changed.

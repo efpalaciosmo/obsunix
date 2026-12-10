@@ -103,10 +103,9 @@ inline Rgb yuv709(std::int32_t y, std::int32_t u, std::int32_t v) {
           static_cast<std::int32_t>(clamp8((c + 459 * e + 128) >> 8))};           // R: 1.793
 }
 
-template <typename Fetch>
-void blit(const Fetch& fetch, Size src, Rect dst, std::byte* canvas, std::size_t canvas_stride) {
-  const auto xt = make_taps(src.width, dst.width);
-  const auto yt = make_taps(src.height, dst.height);
+template <bool ThreeTaps, typename Fetch>
+void blit_taps(const Fetch& fetch, const std::vector<Taps>& xt, const std::vector<Taps>& yt,
+               Rect dst, std::byte* canvas, std::size_t canvas_stride) {
   for (std::uint32_t dy = 0; dy < dst.height; ++dy) {
     auto* row = reinterpret_cast<std::uint8_t*>(canvas) +
                 static_cast<std::size_t>(dst.y + dy) * canvas_stride +
@@ -115,8 +114,8 @@ void blit(const Fetch& fetch, Size src, Rect dst, std::byte* canvas, std::size_t
     for (std::uint32_t dx = 0; dx < dst.width; ++dx) {
       const Taps& tx = xt[dx];
       std::int32_t b = 0, g = 0, r = 0;
-      for (int j = 0; j < ty.count; ++j) {
-        for (int i = 0; i < tx.count; ++i) {
+      for (int j = 0; j < (ThreeTaps ? 3 : ty.count); ++j) {
+        for (int i = 0; i < (ThreeTaps ? 3 : tx.count); ++i) {
           const Rgb p = fetch(tx.index[i], ty.index[j]);
           const std::int32_t w = tx.weight[i] * ty.weight[j];
           b += p.b * w;
@@ -130,6 +129,19 @@ void blit(const Fetch& fetch, Size src, Rect dst, std::byte* canvas, std::size_t
       row[3] = 255;
       row += 4;
     }
+  }
+}
+
+template <typename Fetch>
+void blit(const Fetch& fetch, Size src, Rect dst, std::byte* canvas, std::size_t canvas_stride) {
+  const auto xt = make_taps(src.width, dst.width);
+  const auto yt = make_taps(src.height, dst.height);
+  // Three taps are used only for downscaling, where the count is constant
+  // along each axis. Let the compiler unroll this common 4K-to-720p filter.
+  if (xt.front().count == 3 && yt.front().count == 3) {
+    blit_taps<true>(fetch, xt, yt, dst, canvas, canvas_stride);
+  } else {
+    blit_taps<false>(fetch, xt, yt, dst, canvas, canvas_stride);
   }
 }
 
@@ -152,9 +164,11 @@ void draw(const VideoFrame& f, Rect dst, std::byte* canvas, std::size_t canvas_s
         return;
       }
       const auto* base = reinterpret_cast<const std::uint8_t*>(p0.data());
+      const std::size_t blue = bgra ? 0 : 2;
+      const std::size_t red = bgra ? 2 : 0;
       blit([&](std::int32_t x, std::int32_t y) {
              const std::uint8_t* px = base + static_cast<std::size_t>(y) * s0 + static_cast<std::size_t>(x) * 4;
-             return bgra ? Rgb{px[0], px[1], px[2]} : Rgb{px[2], px[1], px[0]};
+             return Rgb{px[blue], px[1], px[red]};
            }, src, dst, canvas, canvas_stride);
       return;
     }

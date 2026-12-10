@@ -6,6 +6,7 @@
 #include <gst/video/video.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace obsunix::streaming::testing {
@@ -26,11 +27,12 @@ DecodedFlv decode_flv(const std::vector<std::uint8_t>& flv) {
   GError* err = nullptr;
   GstElement* pipeline = gst_parse_launch(
       "appsrc name=src format=bytes ! flvdemux name=d "
-      "d.video ! decodebin ! videoconvert ! video/x-raw,format=BGRA ! appsink name=v sync=false "
-      "d.audio ! decodebin ! audioconvert ! audio/x-raw,format=F32LE,layout=interleaved ! "
+      "d.video ! queue ! decodebin ! videoconvert ! video/x-raw,format=BGRA ! appsink name=v sync=false "
+      "d.audio ! queue ! decodebin ! audioconvert ! audio/x-raw,format=F32LE,layout=interleaved ! "
       "appsink name=a sync=false",
       &err);
   if (!pipeline || err) {
+    if (pipeline) gst_object_unref(pipeline);
     if (err) g_error_free(err);
     return out;
   }
@@ -45,8 +47,9 @@ DecodedFlv decode_flv(const std::vector<std::uint8_t>& flv) {
 
   GstBus* bus = gst_element_get_bus(pipeline);
   bool eos = false;
-  while (!eos) {
-    // Drain both sinks while waiting for the end of the stream.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!eos && std::chrono::steady_clock::now() < deadline) {
+    // Drain both sinks until their EOS reaches the bus.
     for (GstElement* sink : {vsink, asink}) {
       while (GstSample* s = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 0)) {
         GstBuffer* buf = gst_sample_get_buffer(s);
@@ -90,33 +93,6 @@ DecodedFlv decode_flv(const std::vector<std::uint8_t>& flv) {
       eos = true;
       out.ok = GST_MESSAGE_TYPE(m) == GST_MESSAGE_EOS;
       gst_message_unref(m);
-    }
-  }
-  // Pull what is left after EOS.
-  for (GstElement* sink : {vsink, asink}) {
-    while (GstSample* s = gst_app_sink_try_pull_sample(GST_APP_SINK(sink), 0)) {
-      GstBuffer* buf = gst_sample_get_buffer(s);
-      GstCaps* caps = gst_sample_get_caps(s);
-      GstMapInfo map;
-      if (buf && caps && gst_buffer_map(buf, &map, GST_MAP_READ)) {
-        if (sink == vsink) {
-          GstVideoInfo info;
-          if (gst_video_info_from_caps(&info, caps)) {
-            DecodedFlv::Picture p;
-            p.pts_ns = GST_BUFFER_PTS(buf);
-            p.width = info.width;
-            p.height = info.height;
-            const auto at = (info.height / 2) * static_cast<std::size_t>(info.stride[0]) + (info.width / 2) * 4;
-            if (at + 3 < map.size) { p.b = map.data[at]; p.g = map.data[at + 1]; p.r = map.data[at + 2]; }
-            out.pictures.push_back(p);
-          }
-        } else {
-          const auto* f = reinterpret_cast<const float*>(map.data);
-          out.samples.insert(out.samples.end(), f, f + map.size / sizeof(float));
-        }
-        gst_buffer_unmap(buf, &map);
-      }
-      gst_sample_unref(s);
     }
   }
   gst_object_unref(bus);

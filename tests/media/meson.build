@@ -38,7 +38,7 @@ if have_gstreamer
   executable(
     'obsunix-media-bench',
     'bench_pipeline.cpp',
-    include_directories: [include_directories('../../src/media'), include_directories('../../include')],
+    include_directories: include_directories('../../src/media', '../../src/platform/screencast'),
     dependencies: bench_deps,
     cpp_args: bench_args,
   )

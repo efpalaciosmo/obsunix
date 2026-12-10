@@ -86,12 +86,14 @@ core.subscribe(binder);
 
 ## Selected plugins and formats
 
-Software only (hardware is not evaluated). GStreamer 1.28.9 was used; the code needs ≥ 1.22.
+Software encoding is the default. The optional VA-API path was exercised in
+GNOME SDK 51 (GStreamer 1.28.6); the code needs GStreamer ≥ 1.22.
 
 | Stage | Element chain | Notes |
 | --- | --- | --- |
 | Video in | `appsrc` (BGRA, `width`×`height`, `fps`) → `videoconvert` → I420 | Frame storage is wrapped, not copied. Offline mode blocks; real time drops the oldest queued frame if the encoder falls more than 4 frames behind. |
 | H.264 | `x264enc` if installed (`tune=zerolatency speed-preset=veryfast bframes=0`), else `openh264enc` (`rate-control=bitrate`) → `h264parse` → caps `video/x-h264,stream-format=avc,alignment=au` | No B-frames, so `dts == pts`. Defaults: 1280×720, 30 fps, 3000 kbps, keyframe every 60 frames. Fedora ships only `openh264enc` (from `gstreamer1-plugin-openh264` and the Cisco binary). |
+| H.264 (opt-in VA-API) | BGRA → `vapostproc` → NV12 in VA memory → `vah264enc` → the same H.264 parser and caps | If `vapostproc` is missing, `videoconvert` supplies NV12 in system memory. Capture and scene composition still run on the CPU. |
 | Audio in | `appsrc` (F32LE interleaved stereo 48 kHz) → `audioconvert` → `audioresample` | |
 | AAC | first installed of `avenc_aac`, `fdkaacenc`, `voaacenc` → `aacparse` → caps `audio/mpeg,mpegversion=4,stream-format=raw` | AAC-LC, 128 kbps. Fedora: `fdkaacenc` (`gstreamer1-plugins-bad-free-extras`). |
 | Output | `appsink` per track | Packets are copied once out of GStreamer into a shared `std::vector<std::byte>`. |
@@ -104,8 +106,9 @@ Software only (hardware is not evaluated). GStreamer 1.28.9 was used; the code n
   `AudioSpecificConfig`. Track ids: video 1, audio 2. `duration` is one frame (1/fps; 1024/48000 s).
 * Pixel assumptions for sources: alpha is ignored for `Bgra8`/`Rgba8`; `Nv12`/`I420` are BT.709 limited range; planes follow
   `VideoPlane` offsets and strides; frames whose planes do not fit their storage are rejected.
-* Hardware encoders (`vah264enc`, `nvh264enc`) can be chosen by name in `MediaConfig::video_encoder` with
-  best-effort properties, but were **not tested** (none available on the development host).
+* `MediaConfig::video_encoder` accepts an explicit encoder name. For the studio,
+  `--backends`, and `--encode-check`, set `OBSUNIX_VIDEO_ENCODER=vah264enc` to use
+  the VA-API path. NVENC was not tested.
 
 ## Build and test
 
@@ -119,6 +122,59 @@ build/tests/media/obsunix-media-engine-tests --list
 The engine tests need an H.264 encoder/decoder and an AAC encoder/decoder in GStreamer (software encoders
 as above; decoding through `decodebin`, e.g. `openh264dec` and `fdkaacdec`). They decode the engine's own packets
 and check pixels and audio levels.
+
+### Synthetic pipeline benchmark
+
+```sh
+packaging/flatpak/dev.sh build
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 8 --warmup 2
+```
+
+Measured in GNOME SDK 51 on a 12-thread host using a synthetic 4K screen,
+720p MJPEG camera, and tone at the default 720p/30 fps output
+(`x264enc` and `avenc_aac`). The optimized compositor uses fixed loop bounds
+for the existing three-tap filter and resolves packed RGB channel offsets
+before sampling.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Screen-only composition, wall ms/frame | 13.65 | 11.02 |
+| Screen and camera composition, wall ms/frame | 14.56 | 11.73 |
+| Camera-only composition, wall ms/frame | 0.38 | 0.39 |
+| Total CPU ms per second of media | 1062 | 975 |
+| Video / audio packets in 8 s | 240 / 375 | 240 / 375 |
+| Skipped scene ticks / dropped preview frames | 0 / 0 | 0 / 0 |
+
+The screen feeder models a CPU copy; it does not measure a real PipeWire
+stream or a Wayland window. Memory includes the benchmark's synthetic inputs.
+
+### Screen buffer reuse and VA-API
+
+The screen receiver now copies into a reusable allocation once the last reader
+releases it. This follows `grecorder`'s rule of retaining frame memory until
+its consumers finish; OBSUnix still returns PipeWire's original buffer promptly.
+In three before/after runs the median peak RSS dropped from 486 to 455 MiB.
+Total CPU varied across runs, so there was no reproducible CPU reduction from
+the pool alone.
+
+Using the pool in both modes, the optional VA-API path reduced CPU from
+899–916 to 635–657 ms per second of media in two paired runs (about 28–29%).
+Both modes produced 240 video and 375 audio packets per 8-second measurement,
+with no skipped scene ticks or dropped preview frames. The VA-API stream
+averaged 3.29 Mb/s versus 3.09 Mb/s with x264; image quality was not compared.
+
+```sh
+packaging/flatpak/dev.sh test
+packaging/flatpak/dev.sh 'env OBSUNIX_VIDEO_ENCODER=vah264enc build-flatpak/src/app/obsunix --encode-check'
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 8 --warmup 2 --pipeline-only --fresh-screen-copy
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 8 --warmup 2 --pipeline-only
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 8 --warmup 2 --pipeline-only --video-encoder vah264enc
+packaging/flatpak/dev.sh 'env OBSUNIX_TEST_VIDEO_ENCODER=vah264enc meson test -C build-flatpak --no-rebuild --print-errorlogs "concurrent outputs"'
+```
+
+With VA-API, the concurrent-output test still decoded the recording after a
+loopback RTMP disconnect and verified that the stream survives a local
+recording failure. Real desktop capture has not been measured with this path.
 
 ## Limitations and open checks
 

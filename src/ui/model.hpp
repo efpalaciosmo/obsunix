@@ -33,6 +33,7 @@ enum class Action : std::uint8_t {
   EditKey,
   ToggleRecording,  // start, or stop while starting/recording
   ToggleStreaming,  // go live, or stop while connecting/live
+  ChooseRecordingFolder,
   OpenFolder,
   DismissNotice,
   KeepOpen,         // close dialog
@@ -113,6 +114,7 @@ struct OutputView {
   std::string detail;
   Tone detail_tone = Tone::Neutral;
   std::string hint;  // why starting would be refused, shown before pressing
+  std::optional<Button> choose_folder;
   Button open_folder;  // recording only; hidden unless offered
   bool show_open_folder = false;
 };
@@ -204,6 +206,8 @@ struct LocalUi {
   MediaTime now{};
   std::uint64_t preview_drops = 0;
   bool can_open_folder = false;
+  bool can_choose_recording_folder = false;
+  bool choosing_recording_folder = false;
 };
 
 StudioView build_view(const Snapshot& snapshot, const LocalUi& ui);

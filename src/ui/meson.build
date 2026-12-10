@@ -93,18 +93,29 @@ if ui_have_window
     )
   endforeach
 
+  ui_portal_sources = []
+  ui_portal_args = []
+  ui_gio = dependency('gio-2.0', required: false)
+  if ui_gio.found()
+    ui_portal_sources += 'folder_portal.cpp'
+    ui_portal_args += '-DOBSUNIX_UI_HAVE_FILE_PORTAL'
+    ui_window_deps += [ui_gio, dependency('threads')]
+  endif
+
   ui_window_lib = static_library(
     'obsunix-ui-window',
     'gl_renderer.cpp',
     'studio_window.cpp',
     protocol_sources,
+    ui_portal_sources,
+    cpp_args: ui_portal_args,
     include_directories: [obsunix_inc, ui_inc],
-    dependencies: [ui_raster_dep, wl_client_dep, wl_egl_dep, wl_cursor_dep, egl_dep, xkb_dep],
+    dependencies: [ui_raster_dep, wl_client_dep, wl_egl_dep, wl_cursor_dep, egl_dep, xkb_dep] + ui_window_deps,
   )
   obsunix_ui_dep = declare_dependency(
     link_with: ui_window_lib,
     include_directories: ui_inc,
-    dependencies: [ui_raster_dep, wl_client_dep, wl_egl_dep, wl_cursor_dep, egl_dep, xkb_dep],
+    dependencies: [ui_raster_dep, wl_client_dep, wl_egl_dep, wl_cursor_dep, egl_dep, xkb_dep] + ui_window_deps,
   )
 else
   ui_stub_lib = static_library(

@@ -1,6 +1,6 @@
 # P5: RTMP(S) streaming output. The endpoint rules (parse_endpoint, check_key,
 # redact) build everywhere; the publishing backend needs GStreamer with
-# appsrc, flvmux and rtmp2sink at run time. Without the GStreamer development
+# the GLib TLS backend (RTMPS), appsrc, flvmux and rtmp2sink at run time. Without the GStreamer development
 # files only the endpoint rules are built and obsunix_streaming_dep is not
 # defined (check have_streaming_backend).
 
@@ -21,6 +21,7 @@ obsunix_streaming_endpoint_dep = declare_dependency(
 streaming_gst_deps = [
   dependency('gstreamer-1.0', version: '>=1.22', required: false),
   dependency('gstreamer-app-1.0', version: '>=1.22', required: false),
+  dependency('gio-2.0', required: false),
   dependency('threads'),
 ]
 have_streaming_backend = true

@@ -13,3 +13,17 @@ integration_tests = executable(
 )
 
 test('integration', integration_tests, suite: 'integration', timeout: 60)
+
+# Both production outputs attached to one engine, with a synthetic source
+# and a controlled loopback RTMP server.
+if is_variable('obsunix_recording_dep') and is_variable('obsunix_streaming_dep') and is_variable('obsunix_media_dep') and recording_pbutils.found()
+  output_tests = executable(
+    'obsunix-concurrent-output-tests',
+    'test_concurrent_outputs.cpp',
+    '../recording/media_probe.cpp',
+    '../streaming/rtmp_test_server.cpp',
+    include_directories: [integration_inc, include_directories('../recording', '../streaming')],
+    dependencies: [obsunix_app_dep, obsunix_fixtures_dep, obsunix_test_main_dep, recording_pbutils],
+  )
+  test('concurrent outputs', output_tests, suite: 'integration', timeout: 60)
+endif

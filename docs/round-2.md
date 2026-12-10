@@ -1,8 +1,28 @@
 # Round 2: what is left, and who does it
 
+## Integration checkpoint
+
+`integration/round-2` combines the P4 recording (`61c3971`), P5 streaming
+(`92d699e`), and studio integration (`32f4812`) work under `obsunix-contract/1`.
+The GNOME SDK 51 suite verifies playable Matroska, RTMP publishing to a
+loopback server, and both directions of output failure isolation. The built
+Flatpak starts its headless checks with both production adapters registered.
+See the [application handoff](../src/app/README.md#desktop-acceptance) for the
+remaining niri checks: the capture and recording-folder pickers, real devices,
+and concurrent recording and publishing from the installed package. RTMPS
+certificate exchange also remains to be tested.
+
+The [media benchmark](../src/media/README.md#synthetic-pipeline-benchmark)
+now records the first before/after comparison. The live PipeWire copy,
+studio idle CPU, and ScreenCast parent window and restore token are still open.
+
+## Original assignments
+
 Baseline: `main`. It contains P0–P3, P6, P7 and P8 working together (see [integration.md](integration.md) and `src/app/README.md`). Three agents start from the tip of `main`, each in its own worktree and branch, with disjoint files.
 
-What does not exist yet: **local recording (P4)** and **RTMP streaming (P5)** (stand-ins that fail with a message), an authorized save location inside the Flatpak sandbox, and any measurement of how much CPU the pipeline uses.
+At the start of the round, local recording (P4) and RTMP streaming (P5) were
+stand-ins. The project also lacked an authorized save location inside Flatpak
+and measurements of pipeline CPU use.
 
 | Agent | Worktree / branch | Work | Edits only |
 | --- | --- | --- | --- |

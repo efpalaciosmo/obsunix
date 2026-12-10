@@ -189,7 +189,7 @@ void build_location(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   v.location.text = ui.location.text;
   v.location.cursor = std::min(ui.location.cursor, v.location.text.size());
   v.location.placeholder = "/path/to/folder";
-  v.location.enabled = !recording_busy(snap.recording.phase);
+  v.location.enabled = !recording_busy(snap.recording.phase) && !ui.choosing_recording_folder;
 }
 
 void build_destination(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -268,8 +268,13 @@ void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
     if (!scene_visibility(snap).any()) {
       o.hint = "Needs an available video source";
     } else if (ui.location.text.empty() && r.location.empty()) {
-      o.hint = "Enter a folder to save into";
+      o.hint = ui.can_choose_recording_folder ? "Choose a folder to save into" : "Enter a folder to save into";
     }
+  }
+  if (ui.can_choose_recording_folder) {
+    o.choose_folder = Button{"Browse…", !recording_busy(r.phase) && !ui.choosing_recording_folder,
+                             ui.choosing_recording_folder, false, Tone::Neutral};
+    if (ui.choosing_recording_folder) o.action.enabled = false;
   }
   o.show_open_folder = ui.can_open_folder && r.phase == RecordingPhase::Saved && r.saved_path;
   o.open_folder = {"Open folder", true, false, false, Tone::Neutral};
@@ -469,6 +474,9 @@ std::vector<ControlId> focus_order(const StudioView& v) {
   order.push_back(control(Action::ToggleMute));
   order.push_back(control(Action::MicGain));
   if (v.location.enabled) order.push_back(control(Action::EditLocation));
+  if (v.recording.choose_folder && v.recording.choose_folder->enabled) {
+    order.push_back(control(Action::ChooseRecordingFolder));
+  }
   if (v.recording.action.enabled) order.push_back(control(Action::ToggleRecording));
   if (v.recording.show_open_folder) order.push_back(control(Action::OpenFolder));
   if (v.endpoint.enabled) {

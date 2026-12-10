@@ -357,7 +357,11 @@ class Builder {
       text(o.elapsed, {x + 100, y, w - 100 - bw - 8, 22}, kText, 15, true, TextAlign::Right);
     }
     y += 32;
-    field(control(Action::EditLocation), {x, y, w, 52}, v_.location);
+    const float browse_width = o.choose_folder ? 100 : 0;
+    field(control(Action::EditLocation), {x, y, w - browse_width, 52}, v_.location);
+    if (o.choose_folder) {
+      button(control(Action::ChooseRecordingFolder), {x + w - 92, y + 18, 92, 32}, *o.choose_folder);
+    }
     y += 60;
     button(control(Action::ToggleRecording), {x, y, w, 38}, o.action,
            o.action.active || o.action.label.rfind("Stop", 0) == 0 ? Style::Danger : Style::Primary);

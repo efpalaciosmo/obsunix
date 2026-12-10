@@ -20,7 +20,11 @@ Where each piece the application needs comes from. Nothing is taken from the hos
 | Mesa/GL | `org.freedesktop.Platform.GL` | P6 rendering (`--device=dri`) |
 | Fonts | the host's, exposed read-only by Flatpak | P6 (`JetBrainsMono Nerd Font`, fallback otherwise) |
 
-`x264enc` is the video encoder P3 prefers when installed (`openh264enc` is its fallback). The Freedesktop `openh264` extension is not declared: with `x264enc` present it would never be used. Software encoding only; hardware encoders are not evaluated.
+`x264enc` is the default video encoder (`openh264enc` is its fallback). The
+Freedesktop `openh264` extension is not declared: with `x264enc` present it
+would never be used. On a system with the VA-API H.264 plugin and driver, opt
+in per launch with `flatpak run --env=OBSUNIX_VIDEO_ENCODER=vah264enc org.obsunix.OBSUnix`.
+Append `--encode-check` for a headless check before opening the studio.
 
 ## Commands
 
@@ -37,7 +41,7 @@ flatpak run org.obsunix.OBSUnix        # the studio
 flatpak run org.obsunix.OBSUnix --backends | --encode-check | --self-check
 ```
 
-`--backends` lists what is wired and which encoders the sandbox has. `--devices` lists the microphones and cameras this process can reach; `--mic-check` opens the default microphone for a second and counts what arrives (records nothing). `--encode-check` runs the media engine for two seconds on a synthetic scene and verifies headers, a keyframe, and the video and audio packet counts: the packaged encoding evidence until a recording adapter (P4) exists.
+`--backends` lists what is wired and which encoders the sandbox has. `--devices` lists the microphones and cameras this process can reach; `--mic-check` opens the default microphone for a second and counts what arrives (records nothing). `--encode-check` runs the media engine for two seconds on a synthetic scene and verifies headers, a keyframe, and video and audio packet counts.
 
 ## Permissions (`finish-args`)
 
@@ -54,7 +58,6 @@ Absent on purpose: host or home filesystem (only the PipeWire socket), the Pulse
 
 - **App id `org.obsunix.OBSUnix`.** Flathub requires the domain to be owned (`flatpak-builder-lint` reports `appid-url-not-reachable` for `obsunix.org`). Fine for local installs; before publishing, use a domain you control or `io.github.<account>.OBSUnix`, and change `StudioConfig::app_id` (P6) to match.
 - **License.** The repository has no license, so the metainfo says `LicenseRef-proprietary`. Replace it before publishing.
-- **Where recordings are saved.** The package has no filesystem access, so P4 must use the file chooser portal (the saved path is then available to the app). Until P4 exists nothing is saved.
 - **Metainfo warnings** (no homepage URL, no `developer` element) wait for a real homepage and author.
 
 ## Verified
@@ -66,11 +69,17 @@ On this host (Fedora atomic, niri on Wayland, portal v5 with the GNOME backend),
 - The studio window starts in the sandbox: it ran until stopped, with no error output.
 - The PipeWire receiver of P1 is compiled and linked against the real library for the first time here (`-Werror`).
 
+The round 2 build passed `--backends`, `--self-check`, and `--encode-check`
+with the GNOME 51 runtime using `flatpak build --runtime --readonly`. The
+binary reports that the production recording and streaming adapters are wired.
+
 ## Not verified
 
 - A real screen share into the preview, a monitor and an individual window on niri (needs a person at the picker).
 - Window contents, input, and scaling in the sandbox; only that it starts.
 - The camera in the installed package: the Camera portal asks the first time the installed app id opens it. The microphone is checked in the package (`--mic-check`).
-- Recording, streaming and publishing (P4 and P5 do not exist yet): the packaged recording and the permission choices for them are still open.
+- A recording to a portal-granted folder and publishing from the installed
+  package still need the [desktop acceptance run](../../src/app/README.md#desktop-acceptance).
 - Installation from a repository on a machine without the dev setup. The package was installed from the local build repository; that the codec extension is pulled in automatically relies on the runtime's metadata, and was not exercised on a clean machine.
-- GPU encoders and `org.freedesktop.Platform.openh264`.
+- A desktop take with the opt-in VA-API encoder, other GPU encoders, and
+  `org.freedesktop.Platform.openh264`.

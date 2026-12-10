@@ -31,6 +31,9 @@ thread; do not pump it elsewhere. It returns when the window closes and `Snapsho
 
 Hooks and feeds the host supplies (all optional):
 
+* **Browse…** uses the desktop FileChooser portal to choose a recording directory when GIO is available.
+  The window supplies the controller with a chooser hook and forwards the returned document path on the
+  studio thread. Canceling retains the existing location.
 * `StudioConfig::hooks.open_folder` — reveal a saved recording's folder. Unset hides the button. A sandboxed
   build should implement this with the OpenURI/OpenDirectory portal (P8/P7); the demo uses `xdg-open`.
 * `StudioConfig::mic_level` — microphone input level 0..1, polled while the mic is active and not muted. The

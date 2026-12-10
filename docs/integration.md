@@ -12,7 +12,7 @@ The integration owner coordinates revisions and runs product flows. Feature agen
 
 Agents working on packages or backends can develop in parallel. This sequence defines when to claim each combined behavior verified. Prefer integrating contract changes before consumers. If a packet changes a public type, rerun acceptance for all named consumers.
 
-The present workspace has documentation only. If worktrees are available in the implementation repository, use one per packet from the shared revision. Otherwise, agree on file ownership and a baseline before concurrent edits.
+Use one worktree per packet from the shared revision. See the [round 2 integration checkpoint](round-2.md#integration-checkpoint) for the current baseline and outstanding acceptance checks.
 
 ## Milestones
 

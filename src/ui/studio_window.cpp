@@ -27,6 +27,9 @@
 
 #include "fractional-scale-v1-client-protocol.h"
 #include "frame.hpp"
+#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+#include "folder_portal.hpp"
+#endif
 #include "gl_renderer.hpp"
 #include "raster.hpp"
 #include "studio.hpp"
@@ -140,6 +143,9 @@ class Window {
   std::unique_ptr<StudioController> ctl_;
   SubscriptionId subscription_;
   int wake_fd_ = -1;
+#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+  std::optional<FolderPortal> folder_portal_;
+#endif
   Size logical_{0, 0};
   float scale_ = 1.0f;
   int integer_scale_ = 1;
@@ -729,6 +735,13 @@ void Window::loop() {
 
     // The core runs here, on the window's thread, so every observer callback
     // (including the controller) happens on one thread.
+#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+    if (folder_portal_) {
+      if (auto result = folder_portal_->take()) {
+        ctl_->recording_folder_chosen(std::move(result->path), std::move(result->error));
+      }
+    }
+#endif
     core_.pump();
     ctl_->settle();
 
@@ -773,13 +786,21 @@ StudioExit Window::run() {
   wake_fd_ = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (wake_fd_ < 0) return {false, "Cannot create the wake-up descriptor"};
 
-  ctl_ = std::make_unique<StudioController>([this](Command c) { return core_.submit(std::move(c)); }, clock_,
-                                            config_.hooks);
-  subscription_ = core_.subscribe(*ctl_);
-  core_.set_wake_handler([fd = wake_fd_] {
+  auto wake = [fd = wake_fd_] {
     const std::uint64_t one = 1;
     if (write(fd, &one, sizeof one) < 0) { /* the loop also wakes on its own timer */ }
-  });
+  };
+  auto hooks = config_.hooks;
+#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+  if (!hooks.choose_recording_folder) {
+    folder_portal_.emplace();
+    hooks.choose_recording_folder = [this, wake] { folder_portal_->start(wake); };
+  }
+#endif
+  ctl_ = std::make_unique<StudioController>([this](Command c) { return core_.submit(std::move(c)); }, clock_,
+                                            std::move(hooks));
+  subscription_ = core_.subscribe(*ctl_);
+  core_.set_wake_handler(wake);
 
   create_surface();
   // Wait for the first configure so the window has a size before the context
@@ -841,6 +862,9 @@ void Window::teardown() {
   if (pointer_) wl_pointer_destroy(pointer_);
   keyboard_ = nullptr;
   pointer_ = nullptr;
+#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+  folder_portal_.reset();
+#endif
   if (wake_fd_ >= 0) close(wake_fd_);
   wake_fd_ = -1;
   if (display_) {

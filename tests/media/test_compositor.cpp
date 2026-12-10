@@ -139,6 +139,40 @@ OBSUNIX_TEST(compose_scaling_preserves_solid_colors_and_averages_detail) {
   CHECK(near(px[1], 128, 3));
 }
 
+OBSUNIX_TEST(compose_three_tap_downscale_preserves_filter_weights_and_channel_order) {
+  constexpr std::uint32_t stride = 28;
+  constexpr std::uint32_t offset = 4;
+  Compositor c(2, 2);
+  for (const PixelFormat format : {PixelFormat::Bgra8, PixelFormat::Rgba8}) {
+    std::vector<std::byte> bytes(offset + 6 * stride, std::byte{0xFF});
+    for (unsigned y = 0; y < 6; ++y) {
+      for (unsigned x = 0; x < 6; ++x) {
+        auto* p = bytes.data() + offset + y * stride + x * 4;
+        const auto red = std::byte{static_cast<unsigned char>(x / 3 * 24 + (x % 3 == 0 ? 192 : 0))};
+        const auto green = std::byte{static_cast<unsigned char>(y / 3 * 48)};
+        const auto blue = std::byte{static_cast<unsigned char>(x % 3 == 2 && y % 3 == 2 ? 255 : 0)};
+        const bool bgra = format == PixelFormat::Bgra8;
+        p[0] = bgra ? blue : red;
+        p[1] = green;
+        p[2] = bgra ? red : blue;
+        p[3] = std::byte{0};
+      }
+    }
+    VideoFrame source;
+    source.width = 6;
+    source.height = 6;
+    source.format = format;
+    source.planes[0] = {offset, stride};
+    source.storage = std::make_shared<const MemoryFrameStorage>(std::move(bytes));
+    const auto out = c.compose(Layout::ScreenOnly, &source, nullptr, MediaTime{});
+    // The first tap gets weight 86 and the others 85 (sum: 256).
+    CHECK(pixel(out, 0, 0) == (Bgra{28, 0, 65, 255}));
+    CHECK(pixel(out, 1, 0) == (Bgra{28, 0, 89, 255}));
+    CHECK(pixel(out, 0, 1) == (Bgra{28, 48, 65, 255}));
+    CHECK(pixel(out, 1, 1) == (Bgra{28, 48, 89, 255}));
+  }
+}
+
 OBSUNIX_TEST(compose_upscaling_is_smooth_not_blocky) {
   Compositor c(320, 180);
   // 2x1 gradient frame (black, white) stretched over the canvas.

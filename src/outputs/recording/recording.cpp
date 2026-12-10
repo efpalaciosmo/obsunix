@@ -310,7 +310,7 @@ class Session final : public PacketSink {
   // The pipeline needs both configurations (for the container's track headers)
   // and the first video keyframe (the time origin).
   void try_build() {
-    if (!video_config_ || !audio_config_) return;
+    if (pipeline_ || !video_config_ || !audio_config_) return;
     for (const Item& it : pending_) {
       if (it.packet.track == TrackKind::Video && it.packet.keyframe) {
         base_ = it.packet.pts;
@@ -408,6 +408,7 @@ class Session final : public PacketSink {
   // Returns an error text, or empty on success.
   std::string build_pipeline() {
     pipeline_ = gst_pipeline_new("recording");
+    if (!pipeline_) return "The recording pipeline could not be created";
     video_src_ = gst_element_factory_make("appsrc", "video-src");
     audio_src_ = gst_element_factory_make("appsrc", "audio-src");
     GstElement* video_parse = gst_element_factory_make("h264parse", nullptr);
@@ -415,6 +416,10 @@ class Session final : public PacketSink {
     GstElement* mux = gst_element_factory_make("matroskamux", nullptr);
     GstElement* sink = gst_element_factory_make("filesink", nullptr);
     if (!video_src_ || !audio_src_ || !video_parse || !audio_parse || !mux || !sink) {
+      for (auto* element : {video_src_, audio_src_, video_parse, audio_parse, mux, sink}) {
+        if (element) gst_object_unref(element);
+      }
+      video_src_ = audio_src_ = nullptr;
       return "A GStreamer element needed for recording could not be created";
     }
 
@@ -440,6 +445,9 @@ class Session final : public PacketSink {
     gst_caps_unref(video_caps);
     gst_caps_unref(audio_caps);
     g_object_set(mux, "writing-app", "OBSUnix", nullptr);
+    // Avoid an extra user-space buffer so write errors reach the session
+    // while it is still recording. The OS can still cache disk writes.
+    gst_util_set_object_arg(G_OBJECT(sink), "buffer-mode", "unbuffered");
     // The file is written as fast as the disk takes it, not at playback speed.
     g_object_set(sink, "location", path_.c_str(), "sync", FALSE, "async", FALSE, nullptr);
 
@@ -496,17 +504,18 @@ class Session final : public PacketSink {
     }
 
     bool finalize_failed = false;
-    if (built_) {
-      if (error.empty()) {
-        gst_app_src_end_of_stream(GST_APP_SRC(video_src_));
-        gst_app_src_end_of_stream(GST_APP_SRC(audio_src_));
-        std::unique_lock lock(mu_);
-        const bool done = cv_.wait_for(lock, options_.finalize_timeout,
-                                       [&] { return eos_ || !error_.empty(); });
-        finalize_failed = !done || !eos_;
-        if (!error_.empty()) error = error_;
-      }
+    if (built_ && error.empty()) {
+      gst_app_src_end_of_stream(GST_APP_SRC(video_src_));
+      gst_app_src_end_of_stream(GST_APP_SRC(audio_src_));
+      std::unique_lock lock(mu_);
+      const bool done = cv_.wait_for(lock, options_.finalize_timeout,
+                                     [&] { return eos_ || !error_.empty(); });
+      finalize_failed = !done || !eos_;
+    }
+    if (pipeline_) {
       teardown();
+      std::lock_guard lock(mu_);
+      if (!error_.empty()) error = error_;
     }
     detach_once();
 

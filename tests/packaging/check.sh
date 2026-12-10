@@ -20,7 +20,11 @@ pass() { printf '  ok      %s\n' "$1"; }
 fail() { printf '  FAILED  %s\n' "$1"; failed=$((failed + 1)); }
 skip() { printf '  skipped %s (%s)\n' "$1" "$2"; }
 # in_sandbox <command...>: run a command of the package's runtime in its sandbox.
-in_sandbox() { flatpak run --command="$1" "$app" "${@:2}" 2>/dev/null; }
+in_sandbox() {
+  cmd=$1
+  shift
+  flatpak run --command="$cmd" "$app" "$@" 2>/dev/null
+}
 
 if ! flatpak info "$app" >/dev/null 2>&1; then
   echo "$app is not installed; run packaging/flatpak/build.sh first" >&2
@@ -48,7 +52,7 @@ flatpak run "$app" --self-check >/dev/null 2>&1 && pass "self-check" || fail "se
 
 backends=$(flatpak run "$app" --backends 2>/dev/null)
 for want in 'portal built' 'PipeWire built' 'studio window: built' 'media engine: running' \
-            'camera: PipeWire built' 'microphone: PipeWire built'; do
+            'camera: PipeWire built' 'microphone: PipeWire built' 'recording: integrated' 'streaming: integrated'; do
   printf '%s\n' "$backends" | grep -q "$want" && pass "backends: $want" || fail "backends: $want"
 done
 
@@ -63,7 +67,7 @@ printf '%s\n' "$mc" | grep -q 'mic-check ok' && pass "microphone delivers audio 
   || { fail "microphone delivers audio"; printf '%s\n' "$mc" | sed 's/^/          /'; }
 
 echo "codecs and media plugins in the sandbox"
-for element in x264enc avenc_aac h264parse aacparse appsrc appsink videoconvert audioresample avdec_h264 avdec_aac; do
+for element in x264enc avenc_aac h264parse aacparse appsrc appsink videoconvert audioresample avdec_h264 avdec_aac matroskamux flvmux rtmp2sink; do
   in_sandbox gst-inspect-1.0 "$element" >/dev/null && pass "gstreamer element $element" \
     || fail "gstreamer element $element"
 done

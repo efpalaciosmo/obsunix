@@ -16,7 +16,14 @@
 #include "obsunix/devices/devices.hpp"
 #endif
 #include "obsunix/obsunix.hpp"
+#ifdef OBSUNIX_APP_HAVE_RECORDING
+#include "obsunix/recording/recording.hpp"
+#endif
+#ifdef OBSUNIX_APP_HAVE_STREAMING
+#include "obsunix/streaming/rtmp_streaming.hpp"
+#endif
 #include "studio.hpp"
+#include "unavailable.hpp"
 
 #ifndef OBSUNIX_VERSION
 #define OBSUNIX_VERSION "unknown"
@@ -89,6 +96,8 @@ int run_self_check(std::ostream& out, std::ostream& err) {
 }
 
 #ifdef OBSUNIX_APP_HAVE_MEDIA
+CompositionOptions studio_options();
+
 // Counts what the engine delivers to an output, the way a recording adapter
 // would receive it.
 class CountingSink final : public PacketSink {
@@ -117,7 +126,7 @@ class CountingSink final : public PacketSink {
 // (in the Flatpak sandbox: the runtime's x264enc and AAC encoder), without a
 // desktop, a portal, or a recording adapter.
 int run_encode_check(std::ostream& out, std::ostream& err) {
-  auto app = Composition::create({});
+  auto app = Composition::create(studio_options());
   auto* engine = app->engine();
   if (!engine) {
     err << "encode-check: this build has no media engine\n";
@@ -269,8 +278,33 @@ int run_mic_check(std::ostream&, std::ostream& err) {
 }
 #endif
 
+CompositionOptions studio_options() {
+  CompositionOptions options;
+  if (const char* encoder = std::getenv("OBSUNIX_VIDEO_ENCODER")) {
+    options.media_config.video_encoder = encoder;
+  }
+#ifdef OBSUNIX_APP_HAVE_RECORDING
+  options.make_recording = [](PacketDistributor& distributor) -> std::unique_ptr<RecordingAdapter> {
+    std::string error;
+    auto adapter = recording::make_recording(distributor, {}, &error);
+    if (adapter) return adapter;
+    return std::make_unique<UnavailableRecording>(std::move(error));
+  };
+#endif
+#ifdef OBSUNIX_APP_HAVE_STREAMING
+  options.make_streaming = [](PacketDistributor& distributor) {
+    return streaming::make_rtmp_streaming(distributor);
+  };
+#endif
+  // OBSUNIX_CAMERA_FLIP=1 mirrors the camera image. In the installed app,
+  // this can be set with flatpak override --env=.
+  const char* flip = std::getenv("OBSUNIX_CAMERA_FLIP");
+  options.camera_flip_horizontal = flip && std::strcmp(flip, "0") != 0 && *flip != '\0';
+  return options;
+}
+
 int run_backends(std::ostream& out) {
-  auto app = Composition::create({});
+  auto app = Composition::create(studio_options());
   for (const auto& line : app->describe()) out << line << '\n';
   out << "studio window: "
       << (ui::studio_window_available() ? "built"
@@ -279,23 +313,13 @@ int run_backends(std::ostream& out) {
   return 0;
 }
 
-// Options that come from the environment, so they can be set for an installed
-// package with `flatpak override --env=`. OBSUNIX_CAMERA_FLIP=1 mirrors the
-// camera picture, for a webcam whose firmware delivers it mirrored.
-CompositionOptions options_from_environment() {
-  CompositionOptions options;
-  const char* flip = std::getenv("OBSUNIX_CAMERA_FLIP");
-  options.camera_flip_horizontal = flip && std::strcmp(flip, "0") != 0 && *flip != '\0';
-  return options;
-}
-
 int run_studio_window(std::ostream& err) {
   if (!ui::studio_window_available()) {
     err << "obsunix: this build has no studio window (Wayland/EGL development files were "
            "missing). Run `obsunix --backends` to see what is built.\n";
     return 1;
   }
-  auto app = Composition::create(options_from_environment());
+  auto app = Composition::create(studio_options());
   app->set_fault_observer([&err](const Reason& reason) {
     err << "obsunix: encoding stopped: " << reason.message << '\n';
   });

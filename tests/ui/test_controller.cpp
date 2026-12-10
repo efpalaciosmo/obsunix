@@ -451,3 +451,34 @@ OBSUNIX_TEST(a_second_ui_observer_and_the_core_agree_on_state) {
   rig.pump();
   CHECK(rig.ctl.snapshot() == rig.core.snapshot());
 }
+
+OBSUNIX_TEST(recording_folder_chooser_preserves_location_on_cancel_and_submits_the_granted_path) {
+  int requests = 0;
+  StudioHooks hooks;
+  hooks.choose_recording_folder = [&] { ++requests; };
+  StudioRig rig(std::move(hooks));
+  ready_for_outputs(rig);
+  const auto browse = control(Action::ChooseRecordingFolder);
+
+  rig.click(browse);
+  CHECK(!rig.has_hit(browse));
+  CHECK_EQ(requests, 1);
+  REQUIRE(rig.ctl.view().recording.choose_folder);
+  CHECK(rig.ctl.view().recording.choose_folder->pending);
+  CHECK(!rig.ctl.view().recording.action.enabled);
+  rig.ctl.recording_folder_chosen({});
+  CHECK(rig.sent.empty());
+  CHECK_EQ(rig.ctl.view().location.text, "/videos");
+  rig.redraw();
+
+  rig.click(browse);
+  CHECK_EQ(requests, 2);
+  rig.ctl.recording_folder_chosen("/run/user/1000/doc/22/Videos");
+  CHECK_EQ(rig.count("SetRecordingLocation"), 1);
+  rig.pump();
+  CHECK_EQ(rig.ctl.view().location.text, "/run/user/1000/doc/22/Videos");
+  rig.click(control(Action::ToggleRecording));
+  rig.pump();
+  CHECK(rig.ctl.snapshot().recording.phase == RecordingPhase::Recording);
+  CHECK(!rig.ctl.view().recording.choose_folder->enabled);
+}

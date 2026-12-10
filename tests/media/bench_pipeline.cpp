@@ -7,17 +7,16 @@
 //
 // Nothing needs a desktop, a picker, a camera, or a microphone, and nothing is
 // stored. The sources feed the engine the way the real adapters do: every
-// screen frame is copied into fresh memory out of a mapped buffer (what the
-// PipeWire receiver does with a DMA-BUF), every camera frame is decoded or
-// converted into fresh memory (what the PipeWire loop thread of the camera
-// does). See src/media/README.md for how to run it and how to read it.
+// screen frame is copied out of a mapped buffer by the receiver's frame pool,
+// and each camera frame is decoded or converted into fresh memory as on the
+// camera's PipeWire loop thread. See src/media/README.md for the measurements.
 //
 //   obsunix-media-bench [--seconds N] [--warmup N] [--screen WxH] [--camera WxH]
 //                       [--camera-format mjpg|yuy2|nv12] [--canvas WxH]
 //                       [--layout overlay|screen|camera] [--screen-fps N]
 //                       [--preview-hz N] [--outputs none|one|both]
 //                       [--stages-only|--pipeline-only] [--threads]
-//                       [--x264 key=value ...]   (extra x264enc properties, stage 'encode')
+//                       [--fresh-screen-copy] [--video-encoder NAME]
 
 #include <dirent.h>
 #include <sys/mman.h>
@@ -42,6 +41,7 @@
 
 #include "encoder.hpp"
 #include "obsunix/media/engine.hpp"
+#include "screen_frame_pool.hpp"
 
 #ifdef OBSUNIX_BENCH_DEVICES
 #include "obsunix/devices/video_convert.hpp"
@@ -73,6 +73,7 @@ struct Options {
   bool stages = true;
   bool pipeline = true;
   bool show_threads = false;
+  bool fresh_screen_copy = false;
   std::string video_encoder;
 };
 
@@ -369,8 +370,7 @@ void row(const char* name, const Timing& t, const char* note = "") {
 void run_stages(const Options& o) {
   std::printf("\n== Stage costs (one call, this thread, mean of repeated calls) ==\n");
 
-  // Receiver copy: a mapped 4K buffer into fresh memory, as the PipeWire
-  // receiver does for each frame.
+  // Compare the old fresh allocation with the receiver's current buffer pool.
   const std::size_t bytes = std::size_t{o.screen.width} * o.screen.height * 4;
   MappedSource src(bytes);
   fill_scene(static_cast<std::uint8_t*>(src.writable()), o.screen.width, o.screen.height,
@@ -380,7 +380,12 @@ void run_stages(const Options& o) {
           std::vector<std::byte> copy(bytes);
           std::memcpy(copy.data(), src.readable(), bytes);
           asm volatile("" : : "r"(copy.data()) : "memory");
-        }), "what the receiver did before this round");
+         }), "old receiver path");
+    screencast::ScreenFramePool pool;
+    std::shared_ptr<const FrameStorage> previous;
+    row("screen receiver copy (pooled)", time_calls(40, [&] {
+          previous = pool.copy({static_cast<const std::byte*>(src.readable()), bytes});
+        }), "one previous frame held");
     std::vector<std::byte> reuse(bytes);
     row("screen copy into reused memory (floor)", time_calls(40, [&] {
           std::memcpy(reuse.data(), src.readable(), bytes);
@@ -560,19 +565,24 @@ void run_pipeline(const Options& o) {
   };
 
   std::thread screen_thread([&] {
+    screencast::ScreenFramePool pool;
     std::uint64_t late = 0, fed = 0;
     double copy_ms = 0;
     paced(o.screen_fps, "bench-screen", [&](std::uint64_t n) {
       const auto t0 = Steady::now();
-      // The receiver's job: copy the mapped buffer out, then hand the frame over.
-      std::vector<std::byte> copy(sbytes);
-      std::memcpy(copy.data(), screens[n % kPhases]->readable(), sbytes);
+      const auto* pixels = static_cast<const std::byte*>(screens[n % kPhases]->readable());
       VideoFrame f;
       f.width = o.screen.width;
       f.height = o.screen.height;
-      f.pts = clock.now();
       f.planes[0] = {0, o.screen.width * 4};
-      f.storage = std::make_shared<MemoryFrameStorage>(std::move(copy));
+      if (o.fresh_screen_copy) {
+        std::vector<std::byte> copy(sbytes);
+        std::memcpy(copy.data(), pixels, sbytes);
+        f.storage = std::make_shared<MemoryFrameStorage>(std::move(copy));
+      } else {
+        f.storage = pool.copy({pixels, sbytes});
+      }
+      f.pts = clock.now();
       copy_ms += std::chrono::duration<double, std::milli>(Steady::now() - t0).count();
       engine.on_video_frame(SourceSlot::Screen, kScreen, f);
       ++fed;
@@ -682,7 +692,7 @@ void run_pipeline(const Options& o) {
     else if (n == "bench-audio") g = "bench audio feeder (synthetic tone)";
     else if (n == "bench-preview" || n == "bench-sampler") g = "bench measurement threads";
     else if (n == "obsunix-media") g = "engine thread (compose, preview hand-off, pushes)";
-    else g = "encoder and others (GStreamer, x264, ...)";
+    else g = "encoder and others (GStreamer, ...)";
     groups[g].user += t1.user - base.user;
     groups[g].sys += t1.sys - base.sys;
     if (o.show_threads && (t1.user + t1.sys - base.user - base.sys) > 0.01) {
@@ -713,8 +723,9 @@ void run_pipeline(const Options& o) {
               (unsigned long long)tot.screen_fed, (unsigned long long)tot.screen_late,
               (unsigned long long)tot.cam_fed, (unsigned long long)tot.cam_late);
   if (tot.screen_fed) {
-    std::printf("  screen copy: %.2f ms per frame (wall, including allocation)\n",
-                tot.screen_copy_ms / static_cast<double>(tot.screen_fed));
+    std::printf("  screen copy: %.2f ms per frame (wall, %s)\n",
+                 tot.screen_copy_ms / static_cast<double>(tot.screen_fed),
+                 o.fresh_screen_copy ? "fresh allocation" : "receiver pool");
   }
   if (tot.cam_fed) {
     std::printf("  camera build: %.2f ms per frame (wall)\n", tot.cam_build_ms / static_cast<double>(tot.cam_fed));
@@ -758,6 +769,7 @@ int main(int argc, char** argv) {
     else if (a == "--stages-only") o.pipeline = false;
     else if (a == "--pipeline-only") o.stages = false;
     else if (a == "--threads") o.show_threads = true;
+    else if (a == "--fresh-screen-copy") o.fresh_screen_copy = true;
     else {
       std::fprintf(stderr, "unknown option %s (see the header of bench_pipeline.cpp)\n", a.c_str());
       return 2;
