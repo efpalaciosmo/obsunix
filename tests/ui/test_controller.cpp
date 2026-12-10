@@ -23,6 +23,7 @@ SourceDescriptor camera_device(std::string id, std::string label) {
 // A rig with a screen share active and both outputs ready to start.
 void ready_for_outputs(StudioRig& rig) {
   rig.share_screen();
+  rig.open_microphone();  // nothing for the go-live check to ask about
   rig.fakes.recording.auto_start = true;
   rig.fakes.streaming.auto_live = true;
   rig.core.submit(SetRecordingLocation{"/videos"});
@@ -187,6 +188,7 @@ OBSUNIX_TEST(a_broadcast_can_be_stopped_while_connecting) {
 OBSUNIX_TEST(a_typed_key_reaches_the_core_and_is_never_shown) {
   StudioRig rig;
   rig.share_screen();
+  rig.open_microphone();
   rig.fakes.streaming.auto_live = true;
   rig.sent.clear();
 
@@ -421,6 +423,121 @@ OBSUNIX_TEST(closing_during_a_recording_offers_keep_open_or_stop_and_close) {
   rig.fakes.recording.saved(rig.fakes.recording.last_session(), "/videos/a.mkv");
   rig.pump();
   CHECK(rig.ctl.close_ready());
+}
+
+OBSUNIX_TEST(keeping_the_studio_open_while_outputs_stop_cancels_the_close) {
+  StudioRig rig;
+  ready_for_outputs(rig);
+  rig.click(control(Action::ToggleRecording));
+  rig.pump();
+  CHECK(!rig.ctl.request_close());
+  rig.redraw();
+  rig.click(control(Action::StopOutputsAndClose));
+  rig.pump();
+  REQUIRE(rig.ctl.view().dialog->waiting);
+
+  rig.click(control(Action::KeepOpen));
+  CHECK(!rig.ctl.view().dialog.has_value());
+  rig.fakes.recording.saved(rig.fakes.recording.last_session(), "/videos/a.mkv");
+  rig.pump();
+  CHECK(!rig.ctl.close_ready());
+}
+
+OBSUNIX_TEST(a_request_to_end_stops_the_outputs_without_asking) {
+  StudioRig rig;
+  CHECK(rig.ctl.shut_down());  // nothing running: close at once
+
+  ready_for_outputs(rig);
+  rig.click(control(Action::ToggleRecording));
+  rig.click(control(Action::ToggleBroadcast));
+  rig.pump();
+  rig.sent.clear();
+  CHECK(!rig.ctl.shut_down());
+  rig.pump();
+  CHECK_EQ(rig.sent.size(), 2u);
+  CHECK(rig.ctl.view().dialog->waiting);
+  CHECK(!rig.ctl.close_ready());  // not until the file is finalized
+  rig.fakes.recording.saved(rig.fakes.recording.last_session(), "/videos/a.mkv");
+  rig.fakes.streaming.stopped(rig.ctl.snapshot().destinations[0].session);
+  rig.pump();
+  CHECK(rig.ctl.close_ready());
+}
+
+OBSUNIX_TEST(going_live_with_nothing_odd_asks_nothing) {
+  StudioRig rig;
+  ready_for_outputs(rig);
+  rig.click(control(Action::ToggleBroadcast));
+  CHECK(!rig.ctl.view().preflight.has_value());
+  CHECK_EQ(rig.count("StartBroadcast"), 1);
+}
+
+OBSUNIX_TEST(going_live_warns_about_a_muted_mic_and_a_missing_camera) {
+  StudioRig rig;
+  ready_for_outputs(rig);
+  rig.core.submit(SetLayout{Layout::ScreenWithCameraOverlay});
+  rig.core.submit(SetMicMuted{true});
+  rig.pump();
+  rig.sent.clear();
+
+  rig.click(control(Action::ToggleBroadcast));
+  auto v = rig.ctl.view();
+  REQUIRE(v.preflight.has_value());
+  REQUIRE_EQ(v.preflight->warnings.size(), 2u);
+  CHECK(v.preflight->warnings[0].find("muted") != std::string::npos);
+  CHECK(v.preflight->warnings[1].find("Camera") == 0);
+  CHECK(v.preflight->warnings[1].find("horizontal") != std::string::npos);
+  CHECK(v.preflight->warnings[1].find("vertical") == std::string::npos);  // nothing sent there
+  CHECK(rig.sent.empty());
+  // Modal, and the safe choice has the focus.
+  for (const auto& h : rig.frame.hits) {
+    CHECK(h.id.action == Action::CancelGoLive || h.id.action == Action::ConfirmGoLive);
+  }
+  CHECK(rig.ctl.focus() == control(Action::CancelGoLive));
+
+  rig.key(Key::Escape);
+  CHECK(!rig.ctl.view().preflight.has_value());
+  CHECK(rig.ctl.focus() == control(Action::ToggleBroadcast));
+  CHECK(rig.sent.empty());
+
+  rig.key(Key::Enter);  // asked again
+  REQUIRE(rig.ctl.view().preflight.has_value());
+  rig.click(control(Action::ConfirmGoLive));
+  rig.pump();
+  CHECK(!rig.ctl.view().preflight.has_value());
+  CHECK_EQ(rig.count("StartBroadcast"), 1);
+  CHECK(rig.ctl.snapshot().destinations[0].phase == StreamPhase::Live);
+}
+
+OBSUNIX_TEST(going_live_warns_about_a_silent_or_absent_microphone) {
+  StudioRig rig;
+  ready_for_outputs(rig);
+  const auto warns = [&](const char* about) {
+    rig.click(control(Action::ToggleBroadcast));
+    const auto v = rig.ctl.view();
+    if (!v.preflight) return false;
+    const bool found = v.preflight->warnings[0].find(about) != std::string::npos;
+    rig.key(Key::Escape);
+    return found;
+  };
+
+  rig.ctl.set_mic_level(0.0f);
+  rig.fakes.clock.advance(std::chrono::seconds(4));
+  CHECK(warns("no sound"));
+
+  rig.ctl.set_mic_level(0.4f);  // heard again
+  rig.ctl.set_mic_level(0.0f);  // a short pause is not silence
+  rig.fakes.clock.advance(std::chrono::seconds(1));
+  CHECK(!warns("no sound"));
+  rig.pump();
+  REQUIRE(rig.ctl.snapshot().broadcasting);
+  rig.click(control(Action::ToggleBroadcast));  // stopping never asks
+  CHECK(!rig.ctl.view().preflight.has_value());
+  rig.pump();
+  rig.fakes.streaming.stopped(rig.ctl.snapshot().destinations[0].session);
+
+  rig.core.submit(RemoveSource{SourceSlot::Microphone});
+  rig.pump();
+  CHECK(warns("No microphone"));
 }
 
 OBSUNIX_TEST(pointer_press_and_release_on_different_controls_activates_nothing) {

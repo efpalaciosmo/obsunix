@@ -22,6 +22,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstring>
 #include <linux/input-event-codes.h>
 #include <set>
@@ -39,6 +40,52 @@
 
 namespace obsunix::ui {
 namespace {
+
+// A request to end the process (Ctrl+C, logout, `kill`) closes the studio the
+// way "Stop and close" does, so a recording is finalized. Each handler runs
+// once: the same signal a second time ends the process at once.
+volatile std::sig_atomic_t g_end_requested = 0;
+volatile std::sig_atomic_t g_end_wake_fd = -1;
+
+extern "C" void on_end_signal(int) {
+  const int saved_errno = errno;
+  g_end_requested = 1;
+  const std::uint64_t one = 1;
+  if (g_end_wake_fd >= 0 && write(g_end_wake_fd, &one, sizeof one) < 0) {
+    // The loop also wakes on its own timer.
+  }
+  errno = saved_errno;
+}
+
+class EndSignals {
+ public:
+  explicit EndSignals(int wake_fd) {
+    g_end_requested = 0;
+    g_end_wake_fd = wake_fd;
+    struct sigaction action {};
+    action.sa_handler = on_end_signal;
+    action.sa_flags = SA_RESTART | SA_RESETHAND;
+    sigemptyset(&action.sa_mask);
+    for (std::size_t i = 0; i < kSignals.size(); ++i) sigaction(kSignals[i], &action, &previous_[i]);
+  }
+  ~EndSignals() {
+    for (std::size_t i = 0; i < kSignals.size(); ++i) sigaction(kSignals[i], &previous_[i], nullptr);
+    g_end_wake_fd = -1;
+  }
+  EndSignals(const EndSignals&) = delete;
+  EndSignals& operator=(const EndSignals&) = delete;
+
+  // True once per request.
+  static bool take() {
+    if (!g_end_requested) return false;
+    g_end_requested = 0;
+    return true;
+  }
+
+ private:
+  static constexpr std::array<int, 3> kSignals{SIGINT, SIGTERM, SIGHUP};
+  std::array<struct sigaction, 3> previous_{};
+};
 
 using Clock_ = std::chrono::steady_clock;
 
@@ -755,6 +802,10 @@ void Window::loop() {
 #endif
     core_.pump();
     ctl_->settle();
+    if (EndSignals::take()) {
+      if (ctl_->shut_down()) done_ = true;
+      needs_draw_ = true;
+    }
 
     const auto now = Clock_::now();
     if (repeat_key_ && now >= repeat_due_) {
@@ -829,7 +880,10 @@ StudioExit Window::run() {
   renderer_ = GlRenderer::create(*font_, load_gl, &error);
   if (!renderer_) return {false, "OpenGL ES renderer: " + error};
 
-  loop();
+  {
+    const EndSignals signals(wake_fd_);
+    loop();
+  }
   teardown();
   return failure_.empty() ? StudioExit{} : StudioExit{false, failure_};
 }

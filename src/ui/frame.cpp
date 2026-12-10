@@ -80,6 +80,8 @@ class Builder {
     // Overlays last so they sit on top; they are modal for hit testing.
     if (v_.dialog) {
       dialog(W, H);
+    } else if (v_.preflight) {
+      preflight(W, H);
     } else if (v_.editor) {
       editor(W, H);
     } else if (v_.prompt) {
@@ -858,6 +860,31 @@ class Builder {
     button(control(Action::SaveDestination), {r.right() - 20 - 100, by, 100, 34}, e.save, Style::Primary);
     button(control(Action::CancelDestination), {r.right() - 20 - 100 - 10 - 100, by, 100, 34}, e.cancel);
     if (e.remove) button(control(Action::DeleteDestination), {x, by, 100, 34}, *e.remove, Style::Danger);
+  }
+
+  void preflight(float W, float H) {
+    const auto& p = *v_.preflight;
+    const float want = 480;
+    const float inner = std::min(want, W - 2 * kMargin) - 40 - 16;
+    std::vector<float> heights;
+    float body = 0;
+    for (const auto& warning : p.warnings) {
+      const auto lines = wrap(width_fn(kFont, false), warning, inner, 3).size();
+      heights.push_back(kLine * static_cast<float>(lines) + 4);
+      body += heights.back() + 8;
+    }
+    const Rect r = modal_panel(W, H, want, 54 + body + 66);
+    text(p.title, {r.x + 20, r.y + 18, r.w - 40, 26}, kText, 17, true);
+    float y = r.y + 54;
+    for (std::size_t i = 0; i < p.warnings.size(); ++i) {
+      fill({r.x + 20, y + 6, 6, 6}, kWarn, 3);
+      paragraph(p.warnings[i], {r.x + 36, y, inner, heights[i]}, kText, kFont, 3);
+      y += heights[i] + 8;
+    }
+    const float by = r.bottom() - 20 - 36;
+    button(control(Action::ConfirmGoLive), {r.right() - 20 - 160, by, 160, 36}, p.confirm,
+           Style::Primary);
+    button(control(Action::CancelGoLive), {r.right() - 20 - 160 - 10 - 110, by, 110, 36}, p.cancel);
   }
 
   void dialog(float W, float H) {

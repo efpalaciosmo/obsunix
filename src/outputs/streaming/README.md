@@ -67,5 +67,8 @@ real media engine (acceptance, rejection, reconnection, a silent destination,
 cancellation). `streaming-multi` uses a synthetic distributor for both canvases:
 several destinations with one cut, backoff timing, stop in every state, a stalled
 socket, destruction with many sessions, and a search for keys in events and logs.
-RTMPS certificate exchange, real streaming services and publishing from an
+`streaming-rtmps` puts a TLS terminator with a self-signed certificate in front of
+the test server: media decodes through it when untrusted certificates are accepted,
+and by default the connection is refused before `connect` or the key is sent.
+Real streaming services, a publicly trusted certificate and publishing from an
 installed package still need verification.

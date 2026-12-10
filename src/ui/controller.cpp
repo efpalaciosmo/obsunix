@@ -76,6 +76,9 @@ void StudioController::follow_lists(const Snapshot& next) {
     ui_.layer_edit.reset();
     sent_layer_.reset();
   }
+  if (next.source(SourceSlot::Microphone).session != snapshot_.source(SourceSlot::Microphone).session) {
+    mic_quiet_since_.reset();  // another device: listen to it afresh
+  }
   if (ui_.prompt && ui_.prompt->scene && !next.scene.find(ui_.prompt->scene)) ui_.prompt.reset();
   if (ui_.editor && ui_.editor->id && !next.destination(ui_.editor->id)) ui_.editor.reset();
 }
@@ -164,6 +167,11 @@ void StudioController::recording_folder_chosen(std::filesystem::path folder, std
 
 void StudioController::set_mic_level(std::optional<float> level) {
   if (level) level = std::clamp(*level, 0.0f, 1.0f);
+  if (!level || *level > kSilentLevel) {
+    mic_quiet_since_.reset();
+  } else if (!mic_quiet_since_) {
+    mic_quiet_since_ = clock_.now();
+  }
   if (level != ui_.mic_level) {
     ui_.mic_level = level;
     mark();
@@ -197,6 +205,14 @@ void StudioController::stop_outputs_for_close() {
   }
   if (snapshot_.broadcasting) submit(StopBroadcast{});
   mark();
+}
+
+bool StudioController::shut_down() {
+  if (snapshot_.outputs_idle()) return true;
+  cancel_drag();
+  stop_outputs_for_close();
+  focus_ = control(Action::KeepOpen);
+  return false;
 }
 
 bool StudioController::close_ready() const { return ui_.closing && snapshot_.outputs_idle(); }
@@ -404,6 +420,15 @@ void StudioController::start_recording() {
   submit(StartRecording{});
 }
 
+bool StudioController::mic_silent() const {
+  return mic_quiet_since_ && clock_.now() - *mic_quiet_since_ >= kSilentAfter;
+}
+
+void StudioController::start_broadcast() {
+  ui_.pending.broadcast = true;
+  submit(StartBroadcast{});
+}
+
 void StudioController::activate(ControlId id) {
   const auto slot_of = [&] { return static_cast<SourceSlot>(id.arg); };
   const auto canvas_of = [&] { return static_cast<CanvasId>(id.arg); };
@@ -590,12 +615,30 @@ void StudioController::activate(ControlId id) {
       break;
     case Action::ToggleBroadcast:
       if (ui_.pending.broadcast) break;
-      ui_.pending.broadcast = true;
       if (snapshot_.broadcasting) {
+        ui_.pending.broadcast = true;
         submit(StopBroadcast{});
-      } else {
-        submit(StartBroadcast{});
+        break;
       }
+      ui_.preflight = preflight_warnings(snapshot_, mic_silent());
+      if (ui_.preflight.empty()) {
+        start_broadcast();
+      } else {
+        cancel_drag();
+        focus_ = control(Action::CancelGoLive);
+        mark();
+      }
+      break;
+    case Action::ConfirmGoLive:
+      if (ui_.preflight.empty()) break;
+      ui_.preflight.clear();
+      focus_ = control(Action::ToggleBroadcast);
+      start_broadcast();
+      break;
+    case Action::CancelGoLive:
+      ui_.preflight.clear();
+      focus_ = control(Action::ToggleBroadcast);
+      mark();
       break;
     case Action::OpenVideo:
       cancel_drag();
@@ -665,6 +708,7 @@ void StudioController::activate(ControlId id) {
       break;
     case Action::KeepOpen:
       ui_.close_dialog = false;
+      ui_.closing = false;  // also while stopping: the outputs stop, the window stays
       focus_.reset();
       mark();
       break;
@@ -807,6 +851,14 @@ void StudioController::key_press(const KeyEvent& e) {
       }
       return edit_key(e, *field);
     }
+    if (arrow) return move_focus(direction);
+    if (press) return activate_focus();
+    return;
+  }
+
+  if (v.preflight) {
+    if (e.key == Key::Escape) return activate(control(Action::CancelGoLive));
+    if (e.key == Key::Tab) return move_focus(e.shift ? -1 : 1);
     if (arrow) return move_focus(direction);
     if (press) return activate_focus();
     return;

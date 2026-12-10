@@ -243,6 +243,16 @@ std::vector<Scenario> scenarios() {
          r.ctl.request_close();
          r.feed_preview(8.0);
        }},
+      {"preflight", "go-live check: muted microphone and a camera layer without a camera",
+       [](Rig& r) {
+         base_scene(r);
+         r.add_destination("Twitch");
+         r.core.submit(SetMicMuted{true});
+         r.core.submit(RemoveSource{SourceSlot::Camera});
+         r.pump();
+         r.click(control(Action::ToggleBroadcast));
+         r.feed_preview(6.0);
+       }},
       {"notice", "core refused a command; reason shown",
        [](Rig& r) {
          base_scene(r);

@@ -101,6 +101,11 @@ struct StudioRig {
     core.submit(SelectSource{SourceSlot::Camera, "cam"});
     pump();
   }
+  void open_microphone() {
+    fakes.microphone.mode = FakeCapture::Mode::Succeed;
+    core.submit(SelectSource{SourceSlot::Microphone, "mic"});
+    pump();
+  }
   DestinationId add_destination(const std::string& name, CanvasId canvas = CanvasId::Horizontal,
                                 const std::string& key = "key") {
     core.submit(AddDestination{name, "rtmp://127.0.0.1/live", key, canvas});

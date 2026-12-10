@@ -658,6 +658,16 @@ void build_menu(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   v.menu = std::move(m);
 }
 
+void build_preflight(const LocalUi& ui, StudioView& v) {
+  if (ui.preflight.empty()) return;
+  PreflightView p;
+  p.title = "Check before going live";
+  p.warnings = ui.preflight;
+  p.confirm = {"Go live anyway", true, false, false, Tone::Neutral};
+  p.cancel = {"Cancel", true, false, false, Tone::Neutral};
+  v.preflight = std::move(p);
+}
+
 void build_dialog(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   if (!ui.close_dialog && !ui.closing) return;
   DialogView d;
@@ -741,6 +751,47 @@ SourceSlot selected_layer(const Snapshot& snap, const LocalUi& ui) {
   return SourceSlot::Screen;
 }
 
+std::vector<std::string> preflight_warnings(const Snapshot& snap, bool mic_silent) {
+  const bool startable = std::any_of(
+      snap.destinations.begin(), snap.destinations.end(), [&](const DestinationState& d) {
+        return d.enabled && d.destination.key_set && scene_visibility(snap, d.canvas).any();
+      });
+  if (!startable) return {};
+
+  std::vector<string> out;
+  const auto mic = snap.source(SourceSlot::Microphone).status;
+  if (mic != SourceStatus::Active) {
+    out.push_back("No microphone is on: viewers will hear nothing.");
+  } else if (snap.scene.mic.muted) {
+    out.push_back("The microphone is muted.");
+  } else if (snap.scene.mic.gain <= 0.0f) {
+    out.push_back("The microphone volume is at 0%.");
+  } else if (mic_silent) {
+    out.push_back("The microphone has picked up no sound for a few seconds.");
+  }
+
+  const Scene* scene = snap.scene.active_scene();
+  if (!scene) return out;
+  for (const SourceSlot slot : {SourceSlot::Screen, SourceSlot::Camera}) {
+    if (snap.source(slot).status == SourceStatus::Active) continue;
+    // Only the canvases that are about to be sent.
+    string where;
+    for (const CanvasId canvas : kAllCanvases) {
+      const bool sent = std::any_of(
+          snap.destinations.begin(), snap.destinations.end(),
+          [&](const DestinationState& d) { return d.enabled && d.canvas == canvas; });
+      if (!sent || !scene->canvas(canvas).layer(slot).visible) continue;
+      if (!where.empty()) where += " and ";
+      where += canvas == CanvasId::Horizontal ? "horizontal" : "vertical";
+    }
+    if (!where.empty()) {
+      out.push_back(source_label(slot) + " is shown on the " + where +
+                    " picture but has no image.");
+    }
+  }
+  return out;
+}
+
 std::string default_scene_name(const Snapshot& snap, const ScenePrompt& prompt) {
   const auto taken = [&](const string& name) {
     return std::any_of(snap.scene.scenes.begin(), snap.scene.scenes.end(),
@@ -788,9 +839,10 @@ StudioView build_view(const Snapshot& snap, const LocalUi& ui) {
   // One modal layer at a time; the close dialog wins.
   build_dialog(snap, ui, v);
   if (v.dialog) v.video_dialog.reset();
+  if (!v.dialog) build_preflight(ui, v);
   if (!v.dialog) build_editor(snap, ui, v);
   if (!v.dialog && !v.editor) build_prompt(snap, ui, v);
-  if (!v.dialog && !v.editor && !v.prompt && !v.video_dialog) build_menu(snap, ui, v);
+  if (!v.dialog && !v.preflight && !v.editor && !v.prompt && !v.video_dialog) build_menu(snap, ui, v);
   return v;
 }
 
@@ -802,6 +854,11 @@ std::vector<ControlId> focus_order(const StudioView& v) {
   if (v.dialog) {
     add(control(Action::KeepOpen));
     add(control(Action::StopOutputsAndClose), v.dialog->stop_and_close.enabled);
+    return order;
+  }
+  if (v.preflight) {
+    add(control(Action::CancelGoLive));
+    add(control(Action::ConfirmGoLive));
     return order;
   }
   if (v.video_dialog) {

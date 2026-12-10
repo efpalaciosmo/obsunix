@@ -1,8 +1,9 @@
 #pragma once
 
-// What the user should not have to set up again: video settings, the recording
-// folder and the streaming destinations. A small line-based file next to the
-// saved scenes. Stream keys are never written to it; they go to a KeyStore.
+// What the user should not have to set up again: video settings, the microphone
+// volume and mute, the recording folder and the streaming destinations. Chosen
+// devices are not kept: nothing is opened without being asked. A small
+// line-based file next to the saved scenes. Stream keys are never written to it; they go to a KeyStore.
 
 #include <condition_variable>
 #include <cstdint>
@@ -33,6 +34,7 @@ struct SavedDestination {
 
 struct SavedSettings {
   VideoSettings video;
+  MicSettings mic;
   std::filesystem::path recording_folder;
   std::vector<SavedDestination> destinations;
   bool operator==(const SavedSettings&) const = default;

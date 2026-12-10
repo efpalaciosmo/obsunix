@@ -51,6 +51,7 @@ OBSUNIX_TEST(two_scenes_a_recording_and_three_destinations) {
   StudioRig rig;
   rig.share_screen();
   rig.open_camera();
+  rig.open_microphone();
   rig.fakes.recording.auto_start = true;
 
   // ---- "Empezamos pronto": the camera alone, shrunk and centered ----

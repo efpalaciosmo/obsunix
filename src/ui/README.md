@@ -81,7 +81,15 @@ Hooks and feeds the host supplies (all optional):
   only, never the path, query or user info, in case a key was pasted into the URL. The editor does show the
   server URL as typed.
 * **Closing with an output active** opens a modal: *Keep studio open* or *Stop and close*. The latter issues
-  only the stops that apply and the window closes once `outputs_idle()`.
+  only the stops that apply and the window closes once `outputs_idle()`. *Keep studio open* stays available
+  while they stop and cancels the close.
+* **Go-live check.** *Start broadcast* first lists what looks unintended: no microphone, a muted one, volume
+  at 0%, no signal for 3 s (level at or under −59 dBFS), or a visible layer of a canvas about to be sent whose
+  source has no picture. *Cancel* has the focus; *Go live anyway* starts. With nothing to say, or when no
+  destination could start (the core says why), it goes straight to the core. Turning a destination on during a
+  broadcast does not ask.
+* **Signals.** `SIGINT`, `SIGTERM` and `SIGHUP` stop the outputs without asking and close once the recording is
+  finalized. The same signal a second time ends the process at once.
 * **Unavailable window.** The loop never blocks on drawing (swap interval 0, `wl_surface.frame` pacing), so an
   occluded window keeps pumping the core and simply stops painting.
 * **Idle cost.** The loop wakes for preview frames only while a canvas has a picture and a visible, active
@@ -132,7 +140,8 @@ GL entry points come from `eglGetProcAddress`.
 Automated, against the real core with fake adapters: view model, controller, layer geometry and editing
 (pointer and keyboard, one `SetLayer` per pump), two prepared scenes switched during a recording, three
 destinations through add, edit, remove, enable, canvas, reconnecting, failure, start and stop, keys absent
-from the draw list, layout invariants and CPU rendering. Demo scenarios render to PNG and were inspected at
+from the draw list, layout invariants and CPU rendering. The go-live check and the stop requests are covered at
+the controller; the signal handlers themselves have not been exercised in a running window. Demo scenarios render to PNG and were inspected at
 1280×800 and 940×660; the GLES renderer is compared with the CPU renderer offscreen.
 
 **Not verified, needs a person at a running session:** pointer and keyboard input on the real window, the

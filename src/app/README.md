@@ -12,7 +12,7 @@ Composition root and entry point. Contract revision used: `obsunix-contract/3`.
 | P4 recording | `recording::make_recording` writes the shared encoder's output to Matroska | `bootstrap.cpp` |
 | P5 streaming | `streaming::make_rtmp_streaming` runs one session per destination, each subscribed to its canvas | `bootstrap.cpp` |
 | Saved scenes | `SceneStore` loads before the core is built and saves on every scene change, to `$XDG_CONFIG_HOME/obsunix/scenes.conf` (the app's own directory in the Flatpak) | `scene_store.cpp` |
-| Saved settings | `SettingsStore` restores video settings, the recording folder and the destinations from `settings.conf` next to the scenes (mode 0600) and saves each change. Stream keys never go into that file: they go to the desktop keyring through libsecret (`org.obsunix.StreamKey`), from a thread of their own, and come back with `RestoreStreamKey`. Without a keyring the destination is kept and its key typed again | `settings_store.cpp`, `secret_keys.cpp` |
+| Saved settings | `SettingsStore` restores video settings, microphone volume and mute (not the chosen devices), the recording folder and the destinations from `settings.conf` next to the scenes (mode 0600) and saves each change. Stream keys never go into that file: they go to the desktop keyring through libsecret (`org.obsunix.StreamKey`), from a thread of their own, and come back with `RestoreStreamKey`. Without a keyring the destination is kept and its key typed again | `settings_store.cpp`, `secret_keys.cpp` |
 | Recording folder | Until the user chooses one, the XDG Videos folder if it is writable. In the Flatpak the folder can only be chosen (Browse), not typed: the sandbox sees nothing else, so a typed path could be a temporary one | `bootstrap.cpp` |
 | P6 studio | `run_studio(core, clock, preview, config)` with `config.vertical_preview`; `open_folder` hook via `xdg-open` | `bootstrap.cpp` |
 
@@ -67,5 +67,8 @@ Run `packaging/flatpak/build.sh` and `tests/packaging/check.sh` for the installe
 4. With controlled RTMP(S) test endpoints, publish to two horizontal destinations and one vertical while recording. Cut one: the others and the recording continue and the cut one reconnects. Turn a destination off and on during the broadcast.
 5. Watch CPU use with both canvases and the window idle, then with the broadcast running. Repeat at 1080p 60 fps, sharing the screen after choosing it, and check that the recording moves smoothly.
 6. Add a destination with a synthetic key, close and reopen: the destination, its key and the video settings are still there. Remove it.
+
+7. Mute the microphone and select **Start broadcast**: the check names it, **Cancel** stays off air. Close and reopen: the microphone is still muted.
+8. Start the studio from a terminal, record, and press Ctrl+C: the window closes by itself and the file plays to the end.
 
 These desktop steps require a person at the picker and an authorized recording folder. Use a synthetic stream key with the controlled endpoint.

@@ -18,6 +18,7 @@
 // pump, however many pointer events arrive, and settle() submits the newest
 // geometry that is still unsent.
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -86,6 +87,10 @@ class StudioController final : public StateObserver {
   void pointer_leave();
 
   // ---- host feeds ----
+  // A microphone whose level stays at or under kSilentLevel this long counts as
+  // silent in the go-live check.
+  static constexpr float kSilentLevel = 0.02f;  // about -59 dBFS
+  static constexpr MediaTime kSilentAfter = std::chrono::seconds(3);
   // Completes a chooser request on the studio thread. Empty path means canceled.
   void recording_folder_chosen(std::filesystem::path folder, std::string error = {});
   void set_mic_level(std::optional<float> level);
@@ -97,6 +102,9 @@ class StudioController final : public StateObserver {
   // True when the window may close now. Otherwise a dialog offers to keep the
   // studio open or to stop the outputs and close once they have finished.
   bool request_close();
+  // The process was asked to end (a signal): there is nobody to ask, so stop the
+  // outputs and close once they have finished. True when it may close now.
+  bool shut_down();
   // True once the user chose to stop outputs and they have all finished.
   bool close_ready() const;
 
@@ -137,6 +145,8 @@ class StudioController final : public StateObserver {
   void set_gain_from_x(float x, bool final);
   void step_gain(float delta);
   void start_recording();
+  void start_broadcast();
+  bool mic_silent() const;
   void stop_outputs_for_close();
 
   // ---- scenes and layers ----
@@ -182,6 +192,7 @@ class StudioController final : public StateObserver {
   bool dirty_ = true;
   bool awaiting_settle_ = false;  // something was submitted since the last settle()
   std::string shown_elapsed_;
+  std::optional<MediaTime> mic_quiet_since_;  // open and without signal since then
 };
 
 }  // namespace obsunix::ui

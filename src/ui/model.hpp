@@ -63,6 +63,9 @@ enum class Action : std::uint8_t {
   AddDestination,
   ScrollDestinations,  // arg: index of a destination to show
   ToggleBroadcast,
+  // go-live check
+  ConfirmGoLive,
+  CancelGoLive,
   // scene prompt
   FieldSceneName,
   ConfirmPrompt,
@@ -315,6 +318,15 @@ struct MenuView {
   std::string refresh_label;
 };
 
+// Shown before a broadcast starts when something looks unintended. The user can
+// go on anyway.
+struct PreflightView {
+  std::string title;
+  std::vector<std::string> warnings;
+  Button confirm;
+  Button cancel;
+};
+
 struct DialogView {
   std::string title;
   std::string body;
@@ -343,9 +355,10 @@ struct StudioView {
   std::optional<PromptView> prompt;
   std::optional<EditorView> editor;
   std::optional<VideoDialogView> video_dialog;
+  std::optional<PreflightView> preflight;
   std::optional<DialogView> dialog;
 
-  bool modal() const { return menu || prompt || editor || video_dialog || dialog; }
+  bool modal() const { return menu || prompt || editor || video_dialog || preflight || dialog; }
 };
 
 // ---- UI-local state the view depends on ------------------------------------
@@ -413,6 +426,7 @@ struct LocalUi {
   std::optional<SourceSlot> menu;
   std::array<std::vector<SourceDescriptor>, 3> devices;
   bool video_dialog = false;
+  std::vector<std::string> preflight;  // not empty: the go-live check is open
   bool typed_location = true;  // false: the recording folder is only chosen
   bool keys_saved = false;     // the host keeps stream keys between runs
   bool close_dialog = false;
@@ -434,6 +448,13 @@ std::vector<ControlId> focus_order(const StudioView& view);
 
 // The layer keyboard and pointer editing apply to on the canvas being edited.
 SourceSlot selected_layer(const Snapshot& snapshot, const LocalUi& ui);
+
+// What a broadcast started now would send that the user may not intend: a
+// microphone that is off, muted or silent, or a layer without a picture. Empty
+// when there is nothing to say, or when no destination could start at all (the
+// core then refuses with its own reason). `mic_silent`: the open microphone has
+// delivered no signal for a while.
+std::vector<std::string> preflight_warnings(const Snapshot& snapshot, bool mic_silent);
 
 // Names offered when the user leaves the field empty.
 std::string default_scene_name(const Snapshot& snapshot, const ScenePrompt& prompt);

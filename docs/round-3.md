@@ -6,9 +6,11 @@ The three branches are integrated. The single-destination API is gone, the
 vertical preview is wired, scenes are saved, and a video encoder fault stays on
 its canvas. The SDK suite passed 128/128 over eight repeats, and the package
 builds and passes `--self-check`, `--backends` and `--encode-check` without being
-installed. Open: the [desktop acceptance on niri](../src/app/README.md#desktop-acceptance)
-with the installed package, RTMPS and real services, idle CPU of the studio with
-two previews, and saving destinations (their keys need a secret store).
+installed. Since then destinations are saved (keys in the desktop keyring), the
+go-live check from the product specification is in, and RTMPS is tested on
+loopback. Open: the [desktop acceptance on niri](../src/app/README.md#desktop-acceptance)
+with the installed package, real services, and idle CPU of the studio with two
+previews.
 
 The rest of this page is the assignment the agents started from.
 
