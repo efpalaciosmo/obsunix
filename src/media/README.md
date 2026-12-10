@@ -1,8 +1,9 @@
 # Media engine (packet P3)
 
-Composition, timing, preview, and software H.264/AAC encoding behind the core's
-`VideoSink`, `AudioSink`, and `PacketDistributor` interfaces. Contract revision
-used: `obsunix-contract/1`. No public header under `include/obsunix/` was changed.
+Composition of the horizontal and vertical canvases, timing, previews, and
+software H.264/AAC encoding behind the core's `VideoSink`, `AudioSink`, and
+`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/2`. No
+public header under `include/obsunix/` was changed.
 
 ## Entry points
 
@@ -11,8 +12,8 @@ Namespace `obsunix::media`; headers in `src/media/include/obsunix/media/`.
 | Header | Purpose |
 | --- | --- |
 | `engine.hpp` | `MediaEngine` (implements `VideoSink`, `AudioSink`, `PacketDistributor`), `MediaConfig`, `MediaStats`. |
-| `core_binder.hpp` | `CoreMediaBinder`: a `StateObserver` that mirrors layout, mic gain/mute, and the active capture session per slot from the core into the engine. |
-| `compositor.hpp` | `plan_layout()` (pure geometry) and `Compositor` (software scaler/blender). |
+| `core_binder.hpp` | `CoreMediaBinder`: a `StateObserver` that mirrors the active scene, mic gain/mute, and the active capture session per slot from the core into the engine. |
+| `compositor.hpp` | `plan_canvas()` (pure layer geometry) and `Compositor` (software scaler with clipping). |
 | `audio_timeline.hpp` | `AudioTimeline`: mic blocks to continuous AAC-sized stereo chunks with gain/mute. |
 | `packet_router.hpp` | `PacketRouter`: per-output queues and keyframe/config attach rules. |
 
@@ -26,8 +27,8 @@ optional component list. P7 links `obsunix_media_dep` into the app.
 Wiring (P7):
 
 ```cpp
-PreviewMailbox preview;                          // shared with the studio shell
-auto engine = MediaEngine::create(MediaConfig{}, clock, preview);
+PreviewMailbox preview, vertical;                // shared with the studio shell
+auto engine = MediaEngine::create(MediaConfig{}, clock, preview, &vertical);
 CoreMediaBinder binder(**engine);
 core.subscribe(binder);
 (*engine)->start();
@@ -39,7 +40,7 @@ core.subscribe(binder);
 
 ## Behavior
 
-* **Timeline.** One media clock (the injected `Clock`). The engine produces a scene frame every
+* **Timeline.** One media clock (the injected `Clock`). The engine produces a picture per canvas every
   1/`fps` s and one 1024-frame audio chunk every 1024/48000 s, independent of when sources
   deliver and of the UI. `advance_to(now)` does the work due; with `run_thread` (default) a thread
   calls it from the clock, otherwise the owner does (tests, offline rendering). After a stall of more
@@ -49,16 +50,24 @@ core.subscribe(binder);
   clock reading at `start()`. Outputs rebase by subtracting the first keyframe's pts.
   Source frame `pts` values are not used for composition (latest frame per slot wins, a still
   screen simply repeats); mic blocks are concatenated in arrival order, not placed by pts.
-* **Same scene for both consumers.** The compositor produces one packed `Bgra8` frame per tick; that
-  `VideoFrame` goes to `PreviewMailbox::publish` and, sharing its storage without a copy, to the encoder. If
-  nothing changed since the previous tick the previous pixels are reused (same storage pointer, new `pts`),
-  so a UI can skip re-uploading when `storage` is unchanged.
+* **Two canvases.** The horizontal canvas is `MediaConfig::width`×`height` (1280×720); the vertical one is the
+  same size turned on its side (720×1280). Both are composed on the engine thread from the same latest source
+  frames, each following its own layers of the scene last given to `set_scene` (the core's active scene).
+* **Same picture for both consumers.** Per canvas and tick there is one packed `Bgra8` frame; that
+  `VideoFrame` goes to the canvas's `PreviewMailbox` and, sharing its storage without a copy, to its encoder. If
+  nothing that is drawn has changed, the previous pixels are reused (same storage pointer, new `pts`), so a
+  hidden source never causes work and a UI can skip re-uploading when `storage` is unchanged.
+* **Composition on demand.** A canvas is composed while it is encoded or its preview is watched. A preview
+  counts as unwatched when the UI has not taken a frame for 2 s (read from `PreviewMailbox::dropped()`); the
+  mailbox then repeats the last picture at no cost, redone only when the placement of layers changes. After the
+  UI takes a frame again, a fresh one follows on the next tick, so the first frame taken may be old. Without a
+  vertical mailbox and without a vertical sink, the vertical canvas is not composed at all.
 * **Preview slowdown.** Publishing is non-blocking and newest-wins; encoding and timestamps never wait
   for the UI (`preview_frames_dropped` counts replaced frames).
-* **Layouts.** `ScreenOnly`, `CameraOnly`, `ScreenWithCameraOverlay` follow README §4. Sources keep their
-  aspect ratio (letterboxed on black). The overlay is 25 % of the canvas width (at most 40 % of its height),
-  2 % margin, bottom right. Overlay without a camera shows the screen; without a screen an available camera
-  fills the canvas; no video at all is a black frame while the mic continues.
+* **Layers.** Each canvas draws its layers bottom first. A source keeps its aspect ratio, fitted and centered
+  in the layer's box (canvas fractions) and clipped to the canvas, on black. A hidden layer, or a source without
+  a frame, draws nothing; no other source takes its place. No video at all is a black frame while the mic
+  continues. The layout presets are the core's `preset_canvas()`; `set_layout` applies one to both canvases.
 * **Audio.** Mic blocks are resampled (linear) to 48 kHz, mono is duplicated to stereo, and a 45 ms jitter
   buffer is filled before real samples are released. The mic gain and mute are applied per 1024-frame chunk
   with `apply_mic_settings`, so a mute takes effect within about 21 ms even for queued audio. Missing input,
@@ -67,13 +76,18 @@ core.subscribe(binder);
   the first session seen is adopted if none was declared. `clear_source` blanks the slot and the ended
   session (and any older id) is never adopted again. During a replacement the old session and its last picture
   stay until the new session's first frame. `CoreMediaBinder` does this from core state.
-* **Encoding runs only while an output is attached.** The first `attach` creates the encoder at the next tick;
-  the last `detach` tears it down. Previewing alone costs no encoding.
+* **Encoders follow demand.** Each canvas has its own video encoder, created at the next tick after its first
+  sink (`subscribe`, or `attach` for the horizontal canvas) and torn down after its last. One audio encoder runs
+  while there is any sink, and its packets are shared by both canvases. Sinks of one canvas coming and going
+  never restart or force a keyframe on the other. Demand is read from the router on every tick, not tracked
+  from callbacks, so concurrent subscribe and unsubscribe cannot leave a sink without an encoder.
+  Previewing alone costs no encoding.
 * **Attach rules** (`PacketDistributor`): a newly attached sink first receives the video then the audio
   configuration packet, then media beginning at a video keyframe; no packet of either track is older than that
-  keyframe. If the encoder is already running, a keyframe is requested (force-key-unit) when the sink attaches, so the
+  keyframe. Audio that the audio encoder emitted ahead of that keyframe, but that is not older than it, follows
+  it. If the encoder is already running, a keyframe is requested (force-key-unit) when the sink attaches, so the
   wait is one encoder round trip rather than a GOP. Both outputs get the same packet objects (shared payload).
-* **Output isolation.** Each output has a bounded queue (`output_queue_limit_bytes`, 8 MiB) and its own delivery
+* **Output isolation.** Each sink has a bounded queue (`output_queue_limit_bytes`, 8 MiB) and its own delivery
   thread. A sink that does not return from `on_packet` has its queued media dropped when the bound is exceeded;
   it resumes at the next keyframe (timestamps jump) and is counted in `OutputStats` (`dropped_packets`,
   `resyncs`). The other output and the encoder are unaffected. `detach` returns after the sink's last callback;
@@ -82,7 +96,9 @@ core.subscribe(binder);
   detaches them. A recording adapter should call `detach` itself before finalizing its file.
 * **Faults.** Missing encoders do not stop the preview: `create` succeeds, `encoder_summary()` returns the
   reason, and attaching an output reports `Unavailable` through the fault handler once. An encoder pipeline error
-  is reported the same way; outputs get no more packets until they re-attach.
+  is reported the same way. A video encoder error names its canvas in the message and silences that canvas's
+  sinks only; an audio error silences all of them. They get no more packets until all of them have left and
+  attach again.
 
 ## Selected plugins and formats
 
@@ -91,10 +107,10 @@ GNOME SDK 51 (GStreamer 1.28.6); the code needs GStreamer ≥ 1.22.
 
 | Stage | Element chain | Notes |
 | --- | --- | --- |
-| Video in | `appsrc` (BGRA, `width`×`height`, `fps`) → `videoconvert` → I420 | Frame storage is wrapped, not copied. Offline mode blocks; real time drops the oldest queued frame if the encoder falls more than 4 frames behind. |
+| Video in (one pipeline per canvas) | `appsrc` (BGRA, canvas size, `fps`) → `videoconvert` → I420 | Frame storage is wrapped, not copied. Offline mode blocks; real time drops the oldest queued frame if the encoder falls more than 4 frames behind. |
 | H.264 | `x264enc` if installed (`tune=zerolatency speed-preset=veryfast bframes=0`), else `openh264enc` (`rate-control=bitrate`) → `h264parse` → caps `video/x-h264,stream-format=avc,alignment=au` | No B-frames, so `dts == pts`. Defaults: 1280×720, 30 fps, 3000 kbps, keyframe every 60 frames. Fedora ships only `openh264enc` (from `gstreamer1-plugin-openh264` and the Cisco binary). |
 | H.264 (opt-in VA-API) | BGRA → `vapostproc` → NV12 in VA memory → `vah264enc` → the same H.264 parser and caps | If `vapostproc` is missing, `videoconvert` supplies NV12 in system memory. Capture and scene composition still run on the CPU. |
-| Audio in | `appsrc` (F32LE interleaved stereo 48 kHz) → `audioconvert` → `audioresample` | |
+| Audio in (one shared pipeline) | `appsrc` (F32LE interleaved stereo 48 kHz) → `audioconvert` → `audioresample` | |
 | AAC | first installed of `avenc_aac`, `fdkaacenc`, `voaacenc` → `aacparse` → caps `audio/mpeg,mpegversion=4,stream-format=raw` | AAC-LC, 128 kbps. Fedora: `fdkaacenc` (`gstreamer1-plugins-bad-free-extras`). |
 | Output | `appsink` per track | Packets are copied once out of GStreamer into a shared `std::vector<std::byte>`. |
 
@@ -176,11 +192,48 @@ With VA-API, the concurrent-output test still decoded the recording after a
 loopback RTMP disconnect and verified that the stream survives a local
 recording failure. Real desktop capture has not been measured with this path.
 
+### Cost of the second canvas
+
+Same inputs and host as above (6 cores, 12 threads), camera overlay preset on
+both canvases, 10 s windows, medians of three runs (two for the preview-only and
+VA-API rows). CPU is milliseconds per second of media for the whole process,
+including the benchmark's synthetic feeders. "Fill" enlarges the screen until it
+covers the vertical canvas, cropping its sides.
+
+| Horizontal output plus | x264 total / engine thread | VA-API total / engine thread |
+| --- | ---: | ---: |
+| one-canvas engine before this change | 879 / 372 | 659 / 389 |
+| nothing on vertical | 912 / 398 | 661 / 398 |
+| vertical preview, not encoded | 1038 / 556 | not measured |
+| vertical encoded | 1278 / 527 | 803 / 524 |
+| vertical encoded, fill | 1414 / 611 | 888 / 609 |
+
+| No output, previews taken at 60 Hz | Total / engine thread |
+| --- | ---: |
+| horizontal only | 653 / 416 |
+| both canvases | 760 / 527 |
+| neither preview taken | 242 / 4 |
+
+No run skipped a frame tick, and each encoded canvas produced 30 packets a
+second. Per composed picture: horizontal 12.3 ms (11.7 before; the layer code is
+about 5 % slower in this stage for the same pixels), vertical 4.5 ms with the
+preset and 7.2 ms filled. Both are composed on the engine thread, so the heaviest
+measured case uses about 20 ms of the 33 ms frame period. Encoding the second
+canvas added about 55 MiB of peak memory.
+
+```sh
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --stages-only
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 10 --pipeline-only --vertical output
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 10 --pipeline-only --vertical output --vertical-framing fill
+```
+
 ## Limitations and open checks
 
 * A/V alignment relies on arrival order for the mic (fixed ≈ 45 ms of audio latency). Placing mic audio by its capture timestamp
   needs P2/P1 to stamp from the shared `Clock`; revisit at P7 integration.
 * No source-clock conversion, drift correction between the mic's clock and the media clock beyond bounded-buffer trimming
   (`overflow_frames`), gain ramping, or level metering (P2).
-* Composition is single-threaded software; see the measurements in the handoff. DMA-BUF/GPU import is not attempted.
-* Encoder faults are reported once; there is no automatic restart.
+* Composition of both canvases is single-threaded software; see the measurements above. DMA-BUF/GPU import is not attempted.
+* Encoder faults are reported once; there is no automatic restart. The fault handler does not say which
+  canvas failed except in the message.
+* Both canvases use the same video bitrate.
