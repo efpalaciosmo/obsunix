@@ -16,7 +16,7 @@ namespace {
 class Outcome final : public PortalListener {
  public:
   enum class Kind { None, Granted, Cancelled, Failed, Closed };
-  void granted(PortalGrant g) override { set(Kind::Granted, {}); grant = std::move(g); }
+  void granted(PortalGrant g) override { grant = std::move(g); set(Kind::Granted, {}); }  // before waking
   void cancelled() override { set(Kind::Cancelled, {}); }
   void failed(Reason r) override { set(Kind::Failed, std::move(r)); }
   void closed(Reason r) override { set(Kind::Closed, std::move(r)); }

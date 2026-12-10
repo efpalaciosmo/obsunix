@@ -85,7 +85,7 @@ OBSUNIX_TEST(recording_stays_playable_after_the_live_connection_drops) {
   REQUIRE(pump_until(app, [&] { return app.state().recording.phase == RecordingPhase::Recording; }));
   start_stream(app, server);
   REQUIRE(pump_until(app, [&] { return app.state().stream.phase == StreamPhase::Live; }));
-  REQUIRE(pump_until(app, [&] { return app.state().stream.phase == StreamPhase::Failed; }));
+  REQUIRE(pump_until(app, [&] { return app.state().stream.phase == StreamPhase::Reconnecting; }));
   REQUIRE(server.snapshot().media_messages >= 45);
   CHECK_EQ(app.state().recording.phase, RecordingPhase::Recording);
 
