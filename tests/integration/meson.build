@@ -21,10 +21,13 @@ if is_variable('obsunix_recording_dep') and is_variable('obsunix_streaming_dep')
   output_tests = executable(
     'obsunix-concurrent-output-tests',
     'test_concurrent_outputs.cpp',
+    'test_studio_outputs.cpp',
+    '../streaming/flv_decode.cpp',
     '../recording/media_probe.cpp',
     '../streaming/rtmp_test_server.cpp',
     include_directories: [integration_inc, include_directories('../recording', '../streaming')],
-    dependencies: [obsunix_app_dep, obsunix_fixtures_dep, obsunix_test_main_dep, recording_pbutils],
+    dependencies: [obsunix_app_dep, obsunix_fixtures_dep, obsunix_test_main_dep, recording_pbutils,
+                   dependency('gstreamer-video-1.0')],
   )
-  test('concurrent outputs', output_tests, suite: 'integration', timeout: 60)
+  test('concurrent outputs', output_tests, suite: 'integration', timeout: 120)
 endif

@@ -1,17 +1,18 @@
 # P7 — Application integration
 
-Composition root and entry point. Contract revision used: `obsunix-contract/1`. No public header under `include/obsunix/` and no root build file was changed (`tests/integration` was already registered by P0).
+Composition root and entry point. Contract revision used: `obsunix-contract/2`.
 
 ## Integrated now
 
 | Packet | Wired through | Where |
 | --- | --- | --- |
 | P1 screen capture | `make_desktop_screencast_adapter` (or injected portal/PipeWire backends) as `CoreAdapters::screen` | `composition.cpp` |
-| P3 media engine | frames and blocks in via `SourceFeed`, scene and sources via `CoreMediaBinder`, preview into `PreviewMailbox`, engine as `PacketDistributor` | `composition.cpp` |
+| P3 media engine | frames and blocks in via `SourceFeed`, scene and sources via `CoreMediaBinder`, one preview mailbox per canvas, engine as `PacketDistributor` | `composition.cpp` |
 | P2 camera and microphone | Desktop adapters with PipeWire; microphone level feeds the studio meter | `composition.cpp` |
 | P4 recording | `recording::make_recording` writes the shared encoder's output to Matroska | `bootstrap.cpp` |
-| P5 streaming | `streaming::make_rtmp_streaming` publishes the shared encoder's output to one destination | `bootstrap.cpp` |
-| P6 studio | `run_studio(core, clock, preview, config)`; `open_folder` hook via `xdg-open` | `bootstrap.cpp` |
+| P5 streaming | `streaming::make_rtmp_streaming` runs one session per destination, each subscribed to its canvas | `bootstrap.cpp` |
+| Saved scenes | `SceneStore` loads before the core is built and saves on every scene change, to `$XDG_CONFIG_HOME/obsunix/scenes.conf` (the app's own directory in the Flatpak). Destinations and stream keys are not saved | `scene_store.cpp` |
+| P6 studio | `run_studio(core, clock, preview, config)` with `config.vertical_preview`; `open_folder` hook via `xdg-open` | `bootstrap.cpp` |
 
 ## Entry point
 
@@ -35,7 +36,7 @@ capture adapters --frames--> SourceFeed --> MediaEngine --preview--> PreviewMail
 ## Decisions made at integration
 
 - **First frame of a replacement (`source_feed.hpp`).** An adapter starts delivering frames when it reports `opened`, but the core and the engine only learn at the next `pump()`, and the engine ignores sessions that are not current. A screen share that does not change may send no second frame, so the replacement would stay on the old picture. `SourceFeed` keeps the newest frame of a not-yet-current session and replays it when the core makes it current. Verified by a test that fails without the replay.
-- **Encoder guard (`output_guard.hpp`).** P4/P5 adapters are wrapped when plugged in. `start` fails at once with the engine's reason if it cannot encode (no H.264 or AAC encoder installed), instead of an output that connects and receives nothing. An encoder fault while an output is active fails that output with the reason, stops its adapter, and ignores whatever the adapter reports afterwards. The two outputs fail independently of each other, and an idle output is left alone. The factories receive the engine as `PacketDistributor`; the adapter attaches on `start` and detaches on `stop`.
+- **Encoder guard (`output_guard.hpp`).** P4/P5 adapters are wrapped when plugged in. `start` fails at once with the engine's reason if it cannot encode (no H.264 or AAC encoder installed), instead of an output that connects and receives nothing. An encoder fault while an output is active fails that output with the reason, stops its adapter, and ignores whatever the adapter reports afterwards. The outputs fail independently of each other, and an idle output is left alone. A video encoder fault names its canvas, so a vertical fault leaves the recording and the horizontal destinations running. The factories receive the engine as `PacketDistributor`; recording attaches and each streaming session subscribes.
 - **No engine, no encoding.** Without GStreamer headers the binary has no media engine: screen capture still opens but nothing is composed or previewed, and outputs report that nothing can be encoded. `--backends` says so.
 - Engine faults are printed to stderr (`obsunix: encoding stopped: …`) as well as failing the outputs.
 
@@ -52,12 +53,16 @@ packaging/flatpak/dev.sh test --suite integration --suite app
 
 `tests/integration/test_concurrent_outputs.cpp` runs both production adapters on a single media engine with a synthetic screen and a loopback RTMP endpoint. The fixture drops a live connection, then continues and decodes the Matroska recording. A second case supplies an invalid recording location and checks that the endpoint continues receiving media.
 
+`tests/integration/test_studio_outputs.cpp` records while broadcasting to two horizontal destinations and a vertical one, switches scenes, cuts one destination, and decodes the file and what the endpoints received. `test_scene_store.cpp` reopens the application and compares the scenes.
+
 ## Desktop acceptance
 
 Run `packaging/flatpak/build.sh` and `tests/packaging/check.sh` for the installed Flatpak. On niri, open the studio with `flatpak run org.obsunix.OBSUnix`.
 
-1. Select a monitor through the screen portal and a microphone, and confirm that the preview and level meter respond. Replace the monitor with a window, cancel a subsequent replacement, and check that the selected window stays visible. Grant camera access and check all three layouts.
-2. Select a recording folder through the file portal. Record, mute the mic, switch layouts, and stop. Open the saved file and check picture, audio, mute, and layout timing. Make a second recording to the same folder and verify that both files remain.
-3. With a controlled RTMP(S) test endpoint, confirm publishing and receive audio and video while recording at the same time. Interrupt the endpoint, then confirm that the recording continues and finalizes. Try a failing recording location while streaming and confirm that the receiver continues to get media. Stop each output independently.
+1. Select a monitor through the screen portal, the camera and a microphone, and confirm that both previews and the level meter respond. Replace the monitor with a window, cancel a subsequent replacement, and check that the selected window stays visible.
+2. Prepare the scenes "Empezamos pronto" and "En directo". Move, resize, reorder and hide layers with the pointer and the keyboard, on both canvases. Close and reopen: the scenes and their composition are still there.
+3. Select a recording folder through the file portal. Record, switch scenes, mute the mic, and stop. Open the saved file and check picture, audio, mute, and the moment of each switch. Make a second recording to the same folder and verify that both files remain.
+4. With controlled RTMP(S) test endpoints, publish to two horizontal destinations and one vertical while recording. Cut one: the others and the recording continue and the cut one reconnects. Turn a destination off and on during the broadcast.
+5. Watch CPU use with both canvases and the window idle, then with the broadcast running.
 
 These desktop steps require a person at the picker and an authorized recording folder. Use a synthetic stream key with the controlled endpoint.

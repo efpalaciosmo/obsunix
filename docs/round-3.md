@@ -1,5 +1,17 @@
 # Round 3: studio and scenes, two canvases, multistream
 
+## Integration checkpoint
+
+The three branches are integrated. The single-destination API is gone, the
+vertical preview is wired, scenes are saved, and a video encoder fault stays on
+its canvas. The SDK suite passed 128/128 over eight repeats, and the package
+builds and passes `--self-check`, `--backends` and `--encode-check` without being
+installed. Open: the [desktop acceptance on niri](../src/app/README.md#desktop-acceptance)
+with the installed package, RTMPS and real services, idle CPU of the studio with
+two previews, and saving destinations (their keys need a secret store).
+
+The rest of this page is the assignment the agents started from.
+
 Baseline: branch `integration/round-3` at the commit that adds this file, under
 `obsunix-contract/2`. It builds with `-Werror` and passes 15/15 in the GNOME SDK 51.
 

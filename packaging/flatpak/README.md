@@ -49,7 +49,7 @@ flatpak run org.obsunix.OBSUnix --backends | --encode-check | --self-check
 | --- | --- |
 | `--socket=wayland` | The window is a native Wayland client. No X11 and no X11 fallback: the first target is niri on Wayland. |
 | `--device=dri` | EGL/GLES rendering. |
-| `--share=network` | RTMP(S) to the one live destination. |
+| `--share=network` | RTMP(S) to the live destinations. |
 | `--filesystem=xdg-run/pipewire-0` | Microphone: P2 reads audio sources from PipeWire (one client library for screen, camera and audio). It is as broad as the PulseAudio socket; there is no microphone portal to narrow it, so the PulseAudio socket is not granted as well. The camera needs no permission: it goes through the Camera portal, which asks the user the first time. |
 
 Absent on purpose: host or home filesystem (only the PipeWire socket), the PulseAudio socket, `/dev/video*`, X11, session or system bus access, `--talk-name`. Screen and window capture, the camera, and file selection go through portals, which need no permission. `tests/packaging/check.sh` fails if a broader permission appears.

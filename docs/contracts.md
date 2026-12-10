@@ -24,6 +24,7 @@ Core commands and state carry application values. D-Bus proxies, PipeWire handle
 - Updates identify the affected source or output, the session that produced the event, and a user-facing reason when available. Ignore late events from replaced sessions.
 - Permission prompts, device opens, connections, and file finalization can finish asynchronously. The UI renders the result from core state. On canceled replacement, keep the previous source when it is still valid.
 - Suggested source states are disabled, selecting or opening, active, unavailable, and failed. Suggested recording states are idle, starting, recording, finalizing, saved, and failed. Suggested stream states are idle, connecting, live, stopping, and failed. P0 can refine the state representation while preserving these observable distinctions.
+- Since `obsunix-contract/2`: scenes (`SceneId`) place the screen and camera independently on a horizontal and a vertical canvas (`CanvasId`); each streaming destination (`DestinationId`) has its own canvas, session and state, including reconnecting. See `include/obsunix/scene.hpp`, `state.hpp`, and `commands.hpp`.
 
 ## Media exchange
 
