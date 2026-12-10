@@ -6,6 +6,7 @@ obsunix_core_sources = files(
   'names.cpp',
   'preview.cpp',
   'state.cpp',
+  'scene.cpp',
 )
 
 threads_dep = dependency('threads')

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <utility>
 #include <variant>
@@ -30,13 +31,14 @@ struct RecordingFailed {
   std::optional<std::filesystem::path> partial_path;
 };
 struct StreamLive { SessionId session; };
+struct StreamReconnecting { SessionId session; Reason reason; };
 struct StreamStopped { SessionId session; };
 struct StreamFailed { SessionId session; Reason reason; };
 
 using Item = std::variant<CommandItem, CaptureOpened, CaptureCancelled,
                           CaptureFailed, CaptureLost, RecordingStarted,
                           RecordingSaved, RecordingFailed, StreamLive,
-                          StreamStopped, StreamFailed>;
+                          StreamStopped, StreamFailed, StreamReconnecting>;
 
 bool recording_busy(RecordingPhase p) {
   return p == RecordingPhase::Starting || p == RecordingPhase::Recording ||
@@ -45,7 +47,7 @@ bool recording_busy(RecordingPhase p) {
 
 bool stream_busy(StreamPhase p) {
   return p == StreamPhase::Connecting || p == StreamPhase::Live ||
-         p == StreamPhase::Stopping;
+         p == StreamPhase::Stopping || p == StreamPhase::Reconnecting;
 }
 
 bool has_rtmp_scheme(const std::string& endpoint) {
@@ -87,6 +89,9 @@ struct Core::Impl {
   struct StreamSink final : StreamEvents {
     explicit StreamSink(Impl& i) : impl(i) {}
     void live(SessionId s) override { impl.post(StreamLive{s}); }
+    void reconnecting(SessionId s, Reason r) override {
+      impl.post(StreamReconnecting{s, std::move(r)});
+    }
     void stopped(SessionId s) override { impl.post(StreamStopped{s}); }
     void failed(SessionId s, Reason r) override { impl.post(StreamFailed{s, std::move(r)}); }
     Impl& impl;
@@ -136,6 +141,9 @@ struct Core::Impl {
   Snapshot state;
   std::uint64_t last_session = 0;
   std::string stream_key;  // secret: never copied into state, updates, or messages
+  std::map<std::uint64_t, std::string> destination_keys;  // secrets, by DestinationId
+  std::uint64_t last_scene = 0;
+  std::uint64_t last_destination = 0;
   bool pumping = false;
 
   struct Subscriber { SubscriptionId id; StateObserver* observer; };
@@ -190,9 +198,142 @@ struct Core::Impl {
     emit(StreamChanged{next}, cause);
   }
 
+  // Removes every stored stream key from a message.
+  std::string scrub(std::string message) const {
+    message = redact(std::move(message), stream_key);
+    for (const auto& [id, key] : destination_keys) message = redact(std::move(message), key);
+    return message;
+  }
+
   void reject(CommandId cause, std::string message) {
-    emit(CommandRejected{Reason{ErrorKind::Rejected, redact(std::move(message), stream_key)}},
-         cause);
+    emit(CommandRejected{Reason{ErrorKind::Rejected, scrub(std::move(message))}}, cause);
+  }
+
+  // ---- scenes ------------------------------------------------------------
+
+  static Scene make_scene(SceneId id, std::string name) {
+    Scene scene;
+    scene.id = id;
+    scene.name = std::move(name);
+    apply_preset(scene, Layout::ScreenOnly);
+    return scene;
+  }
+
+  static bool usable(const Scene& scene) {
+    if (!scene.id || scene.name.empty()) return false;
+    for (const auto& canvas : scene.canvases) {
+      const auto a = canvas.layers[0].slot;
+      const auto b = canvas.layers[1].slot;
+      if (a == b || a == SourceSlot::Microphone || b == SourceSlot::Microphone) return false;
+      for (const auto& layer : canvas.layers) {
+        if (!is_valid(layer.rect)) return false;
+      }
+    }
+    return true;
+  }
+
+  void restore_scenes(std::vector<Scene> saved, SceneId active) {
+    for (auto& scene : saved) {
+      if (!usable(scene) || state.scene.find(scene.id)) continue;
+      last_scene = std::max(last_scene, scene.id.value);
+      state.scene.scenes.push_back(std::move(scene));
+    }
+    if (state.scene.scenes.empty()) {
+      state.scene.scenes.push_back(make_scene(SceneId{++last_scene}, "Scene 1"));
+    }
+    state.scene.active =
+        state.scene.find(active) ? active : state.scene.scenes.front().id;
+    state.scene.layout = state.scene.active_scene()->layout;
+  }
+
+  static auto scene_position(SceneState& s, SceneId id) {
+    return std::find_if(s.scenes.begin(), s.scenes.end(),
+                        [&](const Scene& scene) { return scene.id == id; });
+  }
+
+  // Applies `edit` to one scene of a copy of the scene state and publishes it.
+  template <class Edit>
+  void edit_scene(CommandId cause, SceneId id, Edit edit) {
+    auto next = state.scene;
+    const auto it = scene_position(next, id);
+    if (it == next.scenes.end()) return reject(cause, "That scene does not exist");
+    edit(*it);
+    next.layout = next.active_scene()->layout;
+    commit(next, cause);
+  }
+
+  // ---- destinations ------------------------------------------------------
+
+  DestinationState* find_destination(DestinationId id) {
+    for (auto& d : state.destinations) {
+      if (d.id == id) return &d;
+    }
+    return nullptr;
+  }
+
+  DestinationState* destination_of_session(SessionId session) {
+    if (!session) return nullptr;
+    for (auto& d : state.destinations) {
+      if (d.session == session) return &d;
+    }
+    return nullptr;
+  }
+
+  void emit_destinations(std::optional<CommandId> cause) {
+    emit(DestinationsChanged{state.destinations, state.broadcasting}, cause);
+  }
+
+  static void set_view(DestinationState& d, const std::string& endpoint, const std::string& key) {
+    d.destination.endpoint = endpoint;
+    d.destination.key_set = !key.empty();
+    d.destination.masked_key = key.empty() ? "" : kKeyMask;
+  }
+
+  std::optional<const char*> destination_blocker(const DestinationState& d) const {
+    if (!has_rtmp_scheme(d.destination.endpoint)) return "Enter an rtmp:// or rtmps:// endpoint";
+    const auto key = destination_keys.find(d.id.value);
+    if (key == destination_keys.end() || key->second.empty()) return "Enter the stream key";
+    if (!scene_visibility(state, d.canvas).any()) {
+      return "Select an available video source for this canvas first";
+    }
+    return std::nullopt;
+  }
+
+  // Starts the destination, or marks it Failed with why it cannot. The state is
+  // published before the adapter is called.
+  void start_destination(DestinationId id, std::optional<CommandId> cause) {
+    DestinationState& d = *find_destination(id);
+    d.since = clock.now();
+    d.reason.reset();
+    if (const auto blocker = destination_blocker(d)) {
+      d.phase = StreamPhase::Failed;
+      d.session = {};
+      d.reason = Reason{ErrorKind::Rejected, *blocker};
+      return emit_destinations(cause);
+    }
+    d.phase = StreamPhase::Connecting;
+    d.session = new_session();
+    const StreamRequest request{d.session, d.destination.endpoint, destination_keys[id.value],
+                                d.id, d.canvas};
+    emit_destinations(cause);
+    adapters.streaming.start(request, stream_sink);
+  }
+
+  void stop_destination(DestinationId id, std::optional<CommandId> cause) {
+    DestinationState& d = *find_destination(id);
+    if (!d.busy() || d.phase == StreamPhase::Stopping) return;
+    d.phase = StreamPhase::Stopping;
+    d.reason.reset();
+    d.since = clock.now();
+    const SessionId session = d.session;
+    emit_destinations(cause);
+    adapters.streaming.stop(session);
+  }
+
+  std::vector<DestinationId> destination_ids() const {
+    std::vector<DestinationId> ids;
+    for (const auto& d : state.destinations) ids.push_back(d.id);
+    return ids;
   }
 
   std::optional<const char*> output_blocker() const {
@@ -235,9 +376,154 @@ struct Core::Impl {
   }
 
   void execute(CommandId id, const SetLayout& c) {
+    edit_scene(id, state.scene.active, [&](Scene& scene) { apply_preset(scene, c.layout); });
+  }
+
+  void execute(CommandId id, const CreateScene& c) {
+    if (c.name.empty()) return reject(id, "Name the scene");
     auto next = state.scene;
-    next.layout = c.layout;
+    next.scenes.push_back(make_scene(SceneId{++last_scene}, c.name));
+    next.active = next.scenes.back().id;
+    next.layout = next.scenes.back().layout;
     commit(next, id);
+  }
+
+  void execute(CommandId id, const DuplicateScene& c) {
+    if (c.name.empty()) return reject(id, "Name the scene");
+    auto next = state.scene;
+    const auto it = scene_position(next, c.scene);
+    if (it == next.scenes.end()) return reject(id, "That scene does not exist");
+    Scene copy = *it;
+    copy.id = SceneId{++last_scene};
+    copy.name = c.name;
+    next.active = copy.id;
+    next.layout = copy.layout;
+    next.scenes.insert(it + 1, std::move(copy));
+    commit(next, id);
+  }
+
+  void execute(CommandId id, const RenameScene& c) {
+    if (c.name.empty()) return reject(id, "Name the scene");
+    edit_scene(id, c.scene, [&](Scene& scene) { scene.name = c.name; });
+  }
+
+  void execute(CommandId id, const RemoveScene& c) {
+    auto next = state.scene;
+    const auto it = scene_position(next, c.scene);
+    if (it == next.scenes.end()) return reject(id, "That scene does not exist");
+    if (next.scenes.size() == 1) return reject(id, "The last scene cannot be removed");
+    const auto after = next.scenes.erase(it);
+    if (next.active == c.scene) {
+      next.active = after == next.scenes.end() ? next.scenes.back().id : after->id;
+      next.layout = next.active_scene()->layout;
+    }
+    commit(next, id);
+  }
+
+  void execute(CommandId id, const SelectScene& c) {
+    auto next = state.scene;
+    const Scene* scene = next.find(c.scene);
+    if (!scene) return reject(id, "That scene does not exist");
+    next.active = c.scene;
+    next.layout = scene->layout;
+    commit(next, id);
+  }
+
+  void execute(CommandId id, const SetLayer& c) {
+    if (c.slot == SourceSlot::Microphone) return reject(id, "The microphone has no layer");
+    if (!is_valid(c.rect)) return reject(id, "The layer position or size is out of range");
+    edit_scene(id, c.scene, [&](Scene& scene) {
+      auto& layer = scene.canvas(c.canvas).layer(c.slot);
+      layer.rect = c.rect;
+      layer.visible = c.visible;
+    });
+  }
+
+  void execute(CommandId id, const SetLayerOnTop& c) {
+    if (c.slot == SourceSlot::Microphone) return reject(id, "The microphone has no layer");
+    edit_scene(id, c.scene, [&](Scene& scene) {
+      auto& layers = scene.canvas(c.canvas).layers;
+      if ((layers[1].slot == c.slot) != c.on_top) std::swap(layers[0], layers[1]);
+    });
+  }
+
+  void execute(CommandId id, const AddDestination& c) {
+    if (c.name.empty()) return reject(id, "Name the destination");
+    DestinationState d;
+    d.id = DestinationId{++last_destination};
+    d.name = c.name;
+    d.canvas = c.canvas;
+    set_view(d, c.endpoint, c.key);
+    destination_keys[d.id.value] = c.key;
+    state.destinations.push_back(d);
+    if (!state.broadcasting) return emit_destinations(id);
+    start_destination(d.id, id);
+  }
+
+  void execute(CommandId id, const UpdateDestination& c) {
+    DestinationState* d = find_destination(c.destination);
+    if (!d) return reject(id, "That destination does not exist");
+    if (d->busy()) return reject(id, "Stop this destination before changing it");
+    if (c.name.empty()) return reject(id, "Name the destination");
+    auto& key = destination_keys[c.destination.value];
+    if (c.key) key = *c.key;
+    d->name = c.name;
+    d->canvas = c.canvas;
+    set_view(*d, c.endpoint, key);
+    d->phase = StreamPhase::Idle;
+    d->reason.reset();
+    emit_destinations(id);
+  }
+
+  void execute(CommandId id, const RemoveDestination& c) {
+    const DestinationState* d = find_destination(c.destination);
+    if (!d) return reject(id, "That destination does not exist");
+    if (d->busy()) return reject(id, "Stop this destination before removing it");
+    std::erase_if(state.destinations,
+                  [&](const DestinationState& x) { return x.id == c.destination; });
+    destination_keys.erase(c.destination.value);
+    emit_destinations(id);
+  }
+
+  void execute(CommandId id, const SetDestinationEnabled& c) {
+    DestinationState* d = find_destination(c.destination);
+    if (!d) return reject(id, "That destination does not exist");
+    if (d->enabled == c.enabled) return;
+    d->enabled = c.enabled;
+    if (c.enabled) {
+      // Re-enabled while still stopping: it restarts when the stop completes.
+      if (state.broadcasting && !d->busy()) return start_destination(c.destination, id);
+      return emit_destinations(id);
+    }
+    emit_destinations(id);
+    stop_destination(c.destination, id);
+  }
+
+  void execute(CommandId id, const StartBroadcast&) {
+    if (state.broadcasting) return reject(id, "The broadcast is already running");
+    const bool any = std::any_of(
+        state.destinations.begin(), state.destinations.end(),
+        [&](const DestinationState& d) { return d.enabled && !destination_blocker(d); });
+    if (!any) {
+      for (const auto& d : state.destinations) {
+        if (!d.enabled) continue;
+        if (const auto blocker = destination_blocker(d)) return reject(id, *blocker);
+      }
+      return reject(id, "Enable at least one destination");
+    }
+    state.broadcasting = true;
+    emit_destinations(id);
+    for (const auto destination : destination_ids()) {
+      const DestinationState* d = find_destination(destination);
+      if (d && d->enabled && !d->busy()) start_destination(destination, id);
+    }
+  }
+
+  void execute(CommandId id, const StopBroadcast&) {
+    if (!state.broadcasting) return reject(id, "No broadcast is running");
+    state.broadcasting = false;
+    emit_destinations(id);
+    for (const auto destination : destination_ids()) stop_destination(destination, id);
   }
 
   void execute(CommandId id, const SetMicGain& c) {
@@ -322,7 +608,7 @@ struct Core::Impl {
 
   void execute(CommandId id, const StopStreaming&) {
     auto next = state.stream;
-    if (next.phase != StreamPhase::Connecting && next.phase != StreamPhase::Live) {
+    if (!stream_busy(next.phase) || next.phase == StreamPhase::Stopping) {
       return reject(id, "No stream is in progress");
     }
     next.phase = StreamPhase::Stopping;
@@ -441,14 +727,53 @@ struct Core::Impl {
   // ---- stream events -----------------------------------------------------
 
   void on(const StreamLive& e) {
+    if (DestinationState* d = destination_of_session(e.session)) {
+      if (d->phase != StreamPhase::Connecting && d->phase != StreamPhase::Reconnecting) return;
+      d->phase = StreamPhase::Live;
+      d->reason.reset();
+      d->since = clock.now();
+      return emit_destinations(std::nullopt);
+    }
     auto next = state.stream;
-    if (e.session != next.session || next.phase != StreamPhase::Connecting) return;
+    if (e.session != next.session || (next.phase != StreamPhase::Connecting &&
+                                      next.phase != StreamPhase::Reconnecting)) {
+      return;
+    }
+    next.reason.reset();
     next.phase = StreamPhase::Live;
     next.since = clock.now();
     commit(next, std::nullopt);
   }
 
+  void on(const StreamReconnecting& e) {
+    const Reason reason{e.reason.kind, scrub(e.reason.message)};
+    if (DestinationState* d = destination_of_session(e.session)) {
+      if (d->phase != StreamPhase::Live && d->phase != StreamPhase::Reconnecting) return;
+      if (d->phase == StreamPhase::Reconnecting && d->reason == reason) return;
+      if (d->phase == StreamPhase::Live) d->since = clock.now();
+      d->phase = StreamPhase::Reconnecting;
+      d->reason = reason;
+      return emit_destinations(std::nullopt);
+    }
+    auto next = state.stream;
+    if (e.session != next.session ||
+        (next.phase != StreamPhase::Live && next.phase != StreamPhase::Reconnecting)) {
+      return;
+    }
+    if (next.phase == StreamPhase::Live) next.since = clock.now();
+    next.phase = StreamPhase::Reconnecting;
+    next.reason = reason;
+    commit(next, std::nullopt);
+  }
+
   void on(const StreamStopped& e) {
+    if (DestinationState* d = destination_of_session(e.session)) {
+      if (d->phase != StreamPhase::Stopping) return;
+      d->phase = StreamPhase::Idle;
+      d->since = clock.now();
+      if (state.broadcasting && d->enabled) return start_destination(d->id, std::nullopt);
+      return emit_destinations(std::nullopt);
+    }
     auto next = state.stream;
     if (e.session != next.session || next.phase != StreamPhase::Stopping) return;
     next.phase = StreamPhase::Idle;
@@ -457,10 +782,17 @@ struct Core::Impl {
   }
 
   void on(const StreamFailed& e) {
+    if (DestinationState* d = destination_of_session(e.session)) {
+      if (!d->busy()) return;
+      d->phase = StreamPhase::Failed;
+      d->reason = Reason{e.reason.kind, scrub(e.reason.message)};
+      d->since = clock.now();
+      return emit_destinations(std::nullopt);
+    }
     auto next = state.stream;
     if (e.session != next.session || !stream_busy(next.phase)) return;
     next.phase = StreamPhase::Failed;
-    next.reason = Reason{e.reason.kind, redact(e.reason.message, stream_key)};
+    next.reason = Reason{e.reason.kind, scrub(e.reason.message)};
     next.since = clock.now();
     commit(next, std::nullopt);
   }
@@ -512,8 +844,10 @@ struct Core::Impl {
   }
 };
 
-Core::Core(CoreAdapters adapters, Clock& clock)
-    : impl_(std::make_unique<Impl>(adapters, clock)) {}
+Core::Core(CoreAdapters adapters, Clock& clock, std::vector<Scene> scenes, SceneId active)
+    : impl_(std::make_unique<Impl>(adapters, clock)) {
+  impl_->restore_scenes(std::move(scenes), active);
+}
 
 Core::~Core() = default;
 

@@ -15,14 +15,14 @@ std::size_t payload_size(const EncodedPacket& p) { return p.data ? p.data->size(
 
 // One attached output: a bounded queue drained by its own thread.
 struct PacketRouter::Channel {
-  OutputKind kind{};
+  std::optional<OutputKind> kind;  // set for attach(), empty for subscribe()
+  CanvasId canvas = CanvasId::Horizontal;
   PacketSink* sink = nullptr;
 
   // Router state, guarded by State::mutex.
   bool started = false;            // first video keyframe seen
   bool waiting_for_keyframe = true;
   MediaTime start_pts{};           // timestamp of the starting keyframe
-  bool config_sent[2] = {false, false};  // [video, audio]
 
   // Queue, guarded by qmutex.
   std::mutex qmutex;
@@ -43,11 +43,14 @@ struct PacketRouter::State {
   Hooks hooks;
 
   mutable std::mutex mutex;  // channels, configs, per-channel router state
-  std::array<std::shared_ptr<Channel>, 2> channels;  // indexed by OutputKind
-  std::optional<EncodedPacket> video_config;
+  std::vector<std::shared_ptr<Channel>> channels;
+  std::array<std::optional<EncodedPacket>, 2> video_config;  // by canvas
   std::optional<EncodedPacket> audio_config;
 
-  static std::size_t index(OutputKind k) { return static_cast<std::size_t>(k); }
+  void add(const std::shared_ptr<Channel>& ch);
+  // Removes the channel matching `match`, then stops and joins its thread.
+  template <class Match>
+  void remove(Match match);
 };
 
 PacketRouter::PacketRouter(std::size_t queue_limit_bytes, Hooks hooks)
@@ -59,30 +62,24 @@ PacketRouter::PacketRouter(std::size_t queue_limit_bytes, Hooks hooks)
 PacketRouter::~PacketRouter() { shutdown(); }
 
 
-void PacketRouter::attach(OutputKind output, PacketSink& sink) {
-  detach(output);  // replace semantics
-
-  auto ch = std::make_shared<Channel>();
-  ch->kind = output;
-  ch->sink = &sink;
-
+void PacketRouter::State::add(const std::shared_ptr<Channel>& ch) {
   bool first = false;
   bool want_keyframe = false;
   {
-    std::lock_guard lock(state_->mutex);
-    first = !state_->channels[0] && !state_->channels[1];
-    if (state_->video_config && state_->audio_config) {
+    std::lock_guard lock(mutex);
+    first = channels.empty();
+    const auto& video = video_config[canvas_index(ch->canvas)];
+    if (video && audio_config) {
       std::lock_guard q(ch->qmutex);
-      ch->queue.push_back(*state_->video_config);
-      ch->queue.push_back(*state_->audio_config);
-      ch->queued_bytes += payload_size(*state_->video_config) + payload_size(*state_->audio_config);
+      ch->queue.push_back(*video);
+      ch->queue.push_back(*audio_config);
+      ch->queued_bytes += payload_size(*video) + payload_size(*audio_config);
       ch->gate_open = true;
-      ch->config_sent[0] = ch->config_sent[1] = true;
       want_keyframe = true;
     }
-    state_->channels[State::index(output)] = ch;
+    channels.push_back(ch);
   }
-  ch->thread = std::thread([ch, sink = &sink] {
+  ch->thread = std::thread([ch, sink = ch->sink] {
     std::unique_lock lock(ch->qmutex);
     for (;;) {
       ch->qcv.wait(lock, [&] { return ch->stop || (ch->gate_open && !ch->queue.empty()); });
@@ -97,18 +94,24 @@ void PacketRouter::attach(OutputKind output, PacketSink& sink) {
     }
   });
   ch->qcv.notify_all();
-  if (first && state_->hooks.demand_changed) state_->hooks.demand_changed(true);
-  if (want_keyframe && state_->hooks.keyframe_wanted) state_->hooks.keyframe_wanted();
+  if (first && hooks.demand_changed) hooks.demand_changed(true);
+  if (want_keyframe && hooks.keyframe_wanted) hooks.keyframe_wanted();
 }
 
-void PacketRouter::detach(OutputKind output) {
+template <class Match>
+void PacketRouter::State::remove(Match match) {
   std::shared_ptr<Channel> ch;
   bool last = false;
   {
-    std::lock_guard lock(state_->mutex);
-    ch = std::move(state_->channels[State::index(output)]);
+    std::lock_guard lock(mutex);
+    for (auto it = channels.begin(); it != channels.end(); ++it) {
+      if (!match(**it)) continue;
+      ch = *it;
+      channels.erase(it);
+      break;
+    }
     if (!ch) return;
-    last = !state_->channels[0] && !state_->channels[1];
+    last = channels.empty();
   }
   {
     std::lock_guard q(ch->qmutex);
@@ -117,12 +120,36 @@ void PacketRouter::detach(OutputKind output) {
   ch->qcv.notify_all();
   if (ch->thread.joinable()) {
     if (ch->thread.get_id() == std::this_thread::get_id()) {
-      ch->thread.detach();  // detach() called from on_packet(): unsupported, but do not deadlock
+      ch->thread.detach();  // removed from on_packet(): unsupported, but do not deadlock
     } else {
       ch->thread.join();
     }
   }
-  if (last && state_->hooks.demand_changed) state_->hooks.demand_changed(false);
+  if (last && hooks.demand_changed) hooks.demand_changed(false);
+}
+
+void PacketRouter::attach(OutputKind output, PacketSink& sink) {
+  detach(output);  // one sink per output kind: the new one replaces it
+  auto ch = std::make_shared<Channel>();
+  ch->kind = output;
+  ch->sink = &sink;
+  state_->add(ch);
+}
+
+void PacketRouter::detach(OutputKind output) {
+  state_->remove([&](const Channel& ch) { return ch.kind == output; });
+}
+
+void PacketRouter::subscribe(CanvasId canvas, PacketSink& sink) {
+  unsubscribe(sink);
+  auto ch = std::make_shared<Channel>();
+  ch->canvas = canvas;
+  ch->sink = &sink;
+  state_->add(ch);
+}
+
+void PacketRouter::unsubscribe(PacketSink& sink) {
+  state_->remove([&](const Channel& ch) { return !ch.kind && ch.sink == &sink; });
 }
 
 bool PacketRouter::drain(std::chrono::milliseconds timeout) {
@@ -132,7 +159,6 @@ bool PacketRouter::drain(std::chrono::milliseconds timeout) {
     {
       std::lock_guard lock(state_->mutex);
       for (auto& ch : state_->channels) {
-        if (!ch) continue;
         std::lock_guard q(ch->qmutex);
         // A channel whose gate is closed cannot make progress; do not wait on it.
         if (ch->gate_open && !ch->queue.empty()) idle = false;
@@ -149,48 +175,49 @@ bool PacketRouter::drain(std::chrono::milliseconds timeout) {
 }
 
 void PacketRouter::shutdown() {
-  detach(OutputKind::Recording);
-  detach(OutputKind::Streaming);
+  while (has_outputs()) {
+    state_->remove([](const Channel&) { return true; });
+  }
 }
 
 bool PacketRouter::has_outputs() const {
   std::lock_guard lock(state_->mutex);
-  return state_->channels[0] || state_->channels[1];
+  return !state_->channels.empty();
 }
 
 void PacketRouter::reset_stream() {
   std::lock_guard lock(state_->mutex);
-  state_->video_config.reset();
+  for (auto& config : state_->video_config) config.reset();
   state_->audio_config.reset();
 }
 
-void PacketRouter::publish_config(const EncodedPacket& config) {
+void PacketRouter::publish_config(const EncodedPacket& config, CanvasId canvas) {
   std::lock_guard lock(state_->mutex);
-  auto& slot = config.track == TrackKind::Video ? state_->video_config : state_->audio_config;
+  auto& slot = config.track == TrackKind::Video ? state_->video_config[canvas_index(canvas)]
+                                                : state_->audio_config;
   slot = config;
-  if (!(state_->video_config && state_->audio_config)) return;
 
   // Channels that were waiting for configuration get both at the front of
   // their queue, ahead of anything staged behind them.
   for (auto& ch : state_->channels) {
-    if (!ch) continue;
+    const auto& video = state_->video_config[canvas_index(ch->canvas)];
+    if (!video || !state_->audio_config) continue;
     std::lock_guard q(ch->qmutex);
     if (ch->gate_open) continue;
     ch->queue.push_front(*state_->audio_config);
-    ch->queue.push_front(*state_->video_config);
-    ch->queued_bytes += payload_size(*state_->video_config) + payload_size(*state_->audio_config);
+    ch->queue.push_front(*video);
+    ch->queued_bytes += payload_size(*video) + payload_size(*state_->audio_config);
     ch->gate_open = true;
-    ch->config_sent[0] = ch->config_sent[1] = true;
     ch->qcv.notify_all();
   }
 }
 
-void PacketRouter::publish(const EncodedPacket& packet) {
+void PacketRouter::publish(const EncodedPacket& packet, CanvasId canvas) {
   bool want_keyframe = false;
   {
     std::lock_guard lock(state_->mutex);
     for (auto& ch : state_->channels) {
-      if (!ch) continue;
+      if (packet.track == TrackKind::Video && ch->canvas != canvas) continue;
 
       if (ch->waiting_for_keyframe) {
         if (packet.track == TrackKind::Video && packet.keyframe && !packet.codec_config) {
@@ -236,7 +263,9 @@ OutputStats PacketRouter::stats(OutputKind output) const {
   std::shared_ptr<Channel> ch;
   {
     std::lock_guard lock(state_->mutex);
-    ch = state_->channels[State::index(output)];
+    for (const auto& candidate : state_->channels) {
+      if (candidate->kind == output) ch = candidate;
+    }
   }
   OutputStats s;
   if (!ch) return s;

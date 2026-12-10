@@ -399,6 +399,10 @@ void MediaEngine::on_audio_block(SessionId session, const AudioBlock& block) {
 
 void MediaEngine::attach(OutputKind output, PacketSink& sink) { impl_->router->attach(output, sink); }
 void MediaEngine::detach(OutputKind output) { impl_->router->detach(output); }
+void MediaEngine::subscribe(CanvasId canvas, PacketSink& sink) {
+  impl_->router->subscribe(canvas, sink);
+}
+void MediaEngine::unsubscribe(PacketSink& sink) { impl_->router->unsubscribe(sink); }
 
 std::expected<std::string, Reason> MediaEngine::encoder_summary() const {
   if (!impl_->encoders) return std::unexpected(impl_->encoders.error());

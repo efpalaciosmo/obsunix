@@ -116,6 +116,9 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   // ---- PacketDistributor ----
   void attach(OutputKind output, PacketSink& sink) override;
   void detach(OutputKind output) override;
+  // Only the horizontal canvas is encoded: vertical sinks get nothing yet.
+  void subscribe(CanvasId canvas, PacketSink& sink) override;
+  void unsubscribe(PacketSink& sink) override;
 
   // Encoders the engine would use, or why none can be used.
   std::expected<std::string, Reason> encoder_summary() const;

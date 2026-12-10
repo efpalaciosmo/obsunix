@@ -299,6 +299,10 @@ void build_stream(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
       o.elapsed = format_elapsed(ui.now - s.since);
       o.action = {"Stop streaming", true, false, true, Tone::Bad};
       break;
+    case StreamPhase::Reconnecting:
+      o.status = {"Reconnecting\xE2\x80\xA6", Tone::Warn};
+      o.action = {"Stop", true, false, false, Tone::Bad};
+      break;
     case StreamPhase::Stopping:
       o.status = {"Stopping\xE2\x80\xA6", Tone::Warn};
       o.action = {"Stopping\xE2\x80\xA6", false, true, false, Tone::Neutral};

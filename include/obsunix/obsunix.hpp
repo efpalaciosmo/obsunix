@@ -10,5 +10,6 @@
 #include "obsunix/ids.hpp"
 #include "obsunix/media.hpp"
 #include "obsunix/preview.hpp"
+#include "obsunix/scene.hpp"
 #include "obsunix/state.hpp"
 #include "obsunix/types.hpp"

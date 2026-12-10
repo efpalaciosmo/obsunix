@@ -12,6 +12,14 @@ std::string_view to_string(SourceSlot slot) noexcept {
   return "?";
 }
 
+std::string_view to_string(CanvasId canvas) noexcept {
+  switch (canvas) {
+    case CanvasId::Horizontal: return "horizontal";
+    case CanvasId::Vertical: return "vertical";
+  }
+  return "?";
+}
+
 std::string_view to_string(ShareKind kind) noexcept {
   switch (kind) {
     case ShareKind::Unknown: return "unknown";
@@ -57,6 +65,19 @@ std::string_view command_name(const Command& command) noexcept {
     std::string_view operator()(const StopRecording&) const { return "StopRecording"; }
     std::string_view operator()(const StartStreaming&) const { return "StartStreaming"; }
     std::string_view operator()(const StopStreaming&) const { return "StopStreaming"; }
+    std::string_view operator()(const CreateScene&) const { return "CreateScene"; }
+    std::string_view operator()(const DuplicateScene&) const { return "DuplicateScene"; }
+    std::string_view operator()(const RenameScene&) const { return "RenameScene"; }
+    std::string_view operator()(const RemoveScene&) const { return "RemoveScene"; }
+    std::string_view operator()(const SelectScene&) const { return "SelectScene"; }
+    std::string_view operator()(const SetLayer&) const { return "SetLayer"; }
+    std::string_view operator()(const SetLayerOnTop&) const { return "SetLayerOnTop"; }
+    std::string_view operator()(const AddDestination&) const { return "AddDestination"; }
+    std::string_view operator()(const UpdateDestination&) const { return "UpdateDestination"; }
+    std::string_view operator()(const RemoveDestination&) const { return "RemoveDestination"; }
+    std::string_view operator()(const SetDestinationEnabled&) const { return "SetDestinationEnabled"; }
+    std::string_view operator()(const StartBroadcast&) const { return "StartBroadcast"; }
+    std::string_view operator()(const StopBroadcast&) const { return "StopBroadcast"; }
   };
   return std::visit(Namer{}, command);
 }

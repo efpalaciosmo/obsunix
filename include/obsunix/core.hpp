@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "obsunix/adapters.hpp"
 #include "obsunix/commands.hpp"
@@ -46,7 +47,11 @@ struct CoreAdapters {
 //     state come from the injected Clock.
 class Core {
  public:
-  Core(CoreAdapters adapters, Clock& clock);
+  // `scenes` restores saved scenes. Entries without a positive unique id or a
+  // name, or with invalid layers, are skipped; if none is usable the core starts
+  // with one default scene. `active` falls back to the first.
+  Core(CoreAdapters adapters, Clock& clock, std::vector<Scene> scenes = {},
+       SceneId active = {});
   ~Core();
   Core(const Core&) = delete;
   Core& operator=(const Core&) = delete;

@@ -36,6 +36,7 @@ std::string_view name(StreamPhase p) {
     case StreamPhase::Live: return "live";
     case StreamPhase::Stopping: return "stopping";
     case StreamPhase::Failed: return "failed";
+    case StreamPhase::Reconnecting: return "reconnecting";
   }
   return "?";
 }
@@ -53,7 +54,19 @@ void put(std::ostream& os, const SourceState& s) {
 
 void put(std::ostream& os, const SceneState& s) {
   os << "scene layout=" << to_string(s.layout) << " mic.gain=" << s.mic.gain
-     << " mic.muted=" << (s.mic.muted ? "yes" : "no");
+     << " mic.muted=" << (s.mic.muted ? "yes" : "no") << " active=" << s.active.value
+     << " scenes=" << s.scenes.size();
+  for (const auto& scene : s.scenes) {
+    os << " [" << scene.id.value << " \"" << scene.name << '"';
+    for (auto canvas : kAllCanvases) {
+      os << ' ' << to_string(canvas) << ':';
+      for (const auto& l : scene.canvas(canvas).layers) {
+        os << ' ' << to_string(l.slot) << (l.visible ? "+" : "-") << l.rect.x << ',' << l.rect.y
+           << ',' << l.rect.width << 'x' << l.rect.height;
+      }
+    }
+    os << ']';
+  }
 }
 
 void put(std::ostream& os, const RecordingState& s) {
@@ -71,6 +84,18 @@ void put(std::ostream& os, const StreamState& s) {
   put(os, s.reason);
 }
 
+void put(std::ostream& os, const std::vector<DestinationState>& list, bool broadcasting) {
+  os << "destinations broadcasting=" << (broadcasting ? "yes" : "no") << " count=" << list.size();
+  for (const auto& d : list) {
+    os << " [" << d.id.value << " \"" << d.name << "\" " << to_string(d.canvas)
+       << " enabled=" << (d.enabled ? "yes" : "no") << " phase=" << name(d.phase)
+       << " session=" << d.session.value << " endpoint=\"" << d.destination.endpoint << "\" key="
+       << (d.destination.key_set ? d.destination.masked_key : "unset");
+    put(os, d.reason);
+    os << ']';
+  }
+}
+
 }  // namespace
 
 std::string to_text(const Update& update) {
@@ -86,6 +111,8 @@ std::string to_text(const Update& update) {
         } else if constexpr (std::is_same_v<T, CommandRejected>) {
           os << "rejected";
           put(os, e.reason);
+        } else if constexpr (std::is_same_v<T, DestinationsChanged>) {
+          put(os, e.destinations, e.broadcasting);
         } else {
           put(os, e.state);
         }
@@ -106,6 +133,8 @@ std::string to_text(const Snapshot& snapshot) {
   put(os, snapshot.recording);
   os << '\n';
   put(os, snapshot.stream);
+  os << '\n';
+  put(os, snapshot.destinations, snapshot.broadcasting);
   os << '\n';
   return os.str();
 }

@@ -4,6 +4,7 @@ core_tests = executable(
   'test_outputs.cpp',
   'test_scene_and_media.cpp',
   'test_core_infrastructure.cpp',
+  'test_studio.cpp',
   dependencies: [obsunix_fixtures_dep, obsunix_test_main_dep],
 )
 

@@ -104,13 +104,24 @@ struct StreamRequest {
   SessionId session;
   std::string endpoint;  // rtmp:// or rtmps:// URL, validated by the core
   std::string key;       // secret: never log it, never put it in a Reason
+  // The configured destination (none for the single-destination commands) and
+  // the canvas whose video it publishes.
+  DestinationId destination{};
+  CanvasId canvas = CanvasId::Horizontal;
 };
 
 class StreamEvents {
  public:
   virtual ~StreamEvents() = default;
-  // The destination accepted the publish request and media is flowing.
+  // The destination accepted the publish request and media is flowing. Also
+  // reported again after a reconnection.
   virtual void live(SessionId session) = 0;
+  // A live session lost its connection and the adapter is retrying by itself.
+  // Not terminal: live, stopped, or failed follows.
+  virtual void reconnecting(SessionId session, Reason reason) {
+    (void)session;
+    (void)reason;
+  }
   // Reported after StreamingAdapter::stop completed the disconnect.
   virtual void stopped(SessionId session) = 0;
   // Rejection, interruption, or stall. The core redacts the key from the
@@ -118,6 +129,8 @@ class StreamEvents {
   virtual void failed(SessionId session, Reason reason) = 0;
 };
 
+// Runs any number of sessions at once, one per destination. A session's failure
+// never stops, restarts, or delays another.
 class StreamingAdapter {
  public:
   virtual ~StreamingAdapter() = default;
@@ -163,6 +176,15 @@ class PacketDistributor {
   virtual ~PacketDistributor() = default;
   virtual void attach(OutputKind output, PacketSink& sink) = 0;
   virtual void detach(OutputKind output) = 0;
+
+  // Independent subscriptions, one per sink: any number of sinks may share a
+  // canvas and its single video encoding, and the audio is shared by all. Same
+  // delivery rules as attach (configuration first, then from a keyframe), with a
+  // queue per sink. Subscribing a sink again replaces its subscription.
+  // unsubscribe returns after the sink's last callback; do not call it from
+  // on_packet. attach/detach(OutputKind) is the horizontal canvas.
+  virtual void subscribe(CanvasId canvas, PacketSink& sink) = 0;
+  virtual void unsubscribe(PacketSink& sink) = 0;
 };
 
 }  // namespace obsunix

@@ -20,6 +20,29 @@ constexpr std::size_t slot_index(SourceSlot slot) noexcept {
   return static_cast<std::size_t>(slot);
 }
 
+// The two output pictures composed from the same captures. Recording always
+// uses the horizontal one.
+enum class CanvasId : std::uint8_t { Horizontal, Vertical };
+
+inline constexpr std::array<CanvasId, 2> kAllCanvases{CanvasId::Horizontal,
+                                                      CanvasId::Vertical};
+
+constexpr std::size_t canvas_index(CanvasId canvas) noexcept {
+  return static_cast<std::size_t>(canvas);
+}
+
+// Reference size of a canvas in pixels. Layer geometry is stored as fractions,
+// so consumers may render at another size with the same aspect ratio.
+struct CanvasSize {
+  std::uint32_t width = 0;
+  std::uint32_t height = 0;
+  bool operator==(const CanvasSize&) const = default;
+};
+
+constexpr CanvasSize canvas_size(CanvasId canvas) noexcept {
+  return canvas == CanvasId::Horizontal ? CanvasSize{1280, 720} : CanvasSize{720, 1280};
+}
+
 // What the user is sharing. Only meaningful for the screen slot.
 enum class ShareKind : std::uint8_t { Unknown, Display, Window };
 
@@ -82,6 +105,7 @@ struct SourceDescriptor {
 };
 
 std::string_view to_string(SourceSlot) noexcept;
+std::string_view to_string(CanvasId) noexcept;
 std::string_view to_string(ShareKind) noexcept;
 std::string_view to_string(Layout) noexcept;
 std::string_view to_string(ErrorKind) noexcept;

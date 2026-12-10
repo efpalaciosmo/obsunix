@@ -10,12 +10,20 @@ bool Snapshot::outputs_idle() const noexcept {
                               recording.phase == RecordingPhase::Failed;
   const bool stream_idle = stream.phase == StreamPhase::Idle ||
                            stream.phase == StreamPhase::Failed;
-  return recording_idle && stream_idle;
+  bool destinations_idle = true;
+  for (const auto& d : destinations) destinations_idle = destinations_idle && !d.busy();
+  return recording_idle && stream_idle && destinations_idle;
 }
 
-SceneVisibility scene_visibility(const Snapshot& snapshot) noexcept {
+SceneVisibility scene_visibility(const Snapshot& snapshot, CanvasId canvas) noexcept {
   const bool screen = snapshot.source(SourceSlot::Screen).status == SourceStatus::Active;
   const bool camera = snapshot.source(SourceSlot::Camera).status == SourceStatus::Active;
+  if (const Scene* scene = snapshot.scene.active_scene()) {
+    const auto& layers = scene->canvas(canvas);
+    return {screen && layers.layer(SourceSlot::Screen).visible,
+            camera && layers.layer(SourceSlot::Camera).visible};
+  }
+  // A client-side snapshot without scenes: only the preset is known.
   switch (snapshot.scene.layout) {
     case Layout::ScreenOnly: return {screen, false};
     case Layout::CameraOnly: return {false, camera};
@@ -37,6 +45,9 @@ void apply_update(Snapshot& snapshot, const Update& update) {
           snapshot.recording = event.state;
         } else if constexpr (std::is_same_v<T, StreamChanged>) {
           snapshot.stream = event.state;
+        } else if constexpr (std::is_same_v<T, DestinationsChanged>) {
+          snapshot.destinations = event.destinations;
+          snapshot.broadcasting = event.broadcasting;
         }
         // SourcesListed and CommandRejected do not change the snapshot.
       },

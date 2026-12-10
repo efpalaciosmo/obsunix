@@ -10,6 +10,7 @@
 
 #include "obsunix/ids.hpp"
 #include "obsunix/media.hpp"
+#include "obsunix/scene.hpp"
 #include "obsunix/types.hpp"
 
 namespace obsunix {
@@ -48,8 +49,18 @@ struct SourceState {
 // --------------------------------------------------------------- scene ----
 
 struct SceneState {
-  Layout layout = Layout::ScreenOnly;
-  MicSettings mic;
+  Layout layout = Layout::ScreenOnly;  // the active scene's preset
+  MicSettings mic;                     // shared by every scene
+  std::vector<Scene> scenes;           // in user order; never empty in a core
+  SceneId active;                      // the scene being composed
+
+  const Scene* find(SceneId id) const noexcept {
+    for (const auto& scene : scenes) {
+      if (scene.id == id) return &scene;
+    }
+    return nullptr;
+  }
+  const Scene* active_scene() const noexcept { return find(active); }
 
   bool operator==(const SceneState&) const = default;
 };
@@ -72,7 +83,11 @@ struct RecordingState {
   bool operator==(const RecordingState&) const = default;
 };
 
-enum class StreamPhase : std::uint8_t { Idle, Connecting, Live, Stopping, Failed };
+// Reconnecting: a destination that was live lost its connection and the adapter
+// is trying again on its own.
+enum class StreamPhase : std::uint8_t {
+  Idle, Connecting, Live, Stopping, Failed, Reconnecting,
+};
 
 // The stream key is never part of observable state.
 struct DestinationView {
@@ -93,6 +108,26 @@ struct StreamState {
   bool operator==(const StreamState&) const = default;
 };
 
+// -------------------------------------------------------- destinations ----
+
+struct DestinationState {
+  DestinationId id;
+  std::string name;
+  CanvasId canvas = CanvasId::Horizontal;
+  bool enabled = true;  // takes part in the broadcast
+  DestinationView destination;
+  StreamPhase phase = StreamPhase::Idle;
+  SessionId session;             // current or last session
+  std::optional<Reason> reason;  // set in Failed and Reconnecting
+  MediaTime since{};
+
+  // True while a session of this destination exists in the adapter.
+  bool busy() const noexcept {
+    return phase != StreamPhase::Idle && phase != StreamPhase::Failed;
+  }
+  bool operator==(const DestinationState&) const = default;
+};
+
 // ------------------------------------------------------------ snapshot ----
 
 // Complete observable state. `sequence` counts updates since construction, so
@@ -103,7 +138,17 @@ struct Snapshot {
   SceneState scene;
   std::array<SourceState, 3> sources;
   RecordingState recording;
-  StreamState stream;
+  StreamState stream;  // single destination; superseded by `destinations`
+  std::vector<DestinationState> destinations;
+  // Between StartBroadcast and StopBroadcast, whatever each destination does.
+  bool broadcasting = false;
+
+  const DestinationState* destination(DestinationId id) const noexcept {
+    for (const auto& d : destinations) {
+      if (d.id == id) return &d;
+    }
+    return nullptr;
+  }
 
   Snapshot() {
     for (auto slot : kAllSlots) sources[slot_index(slot)].slot = slot;
@@ -130,7 +175,8 @@ struct SceneVisibility {
   bool any() const noexcept { return screen || camera; }
 };
 
-SceneVisibility scene_visibility(const Snapshot& snapshot) noexcept;
+SceneVisibility scene_visibility(const Snapshot& snapshot,
+                                 CanvasId canvas = CanvasId::Horizontal) noexcept;
 
 // -------------------------------------------------------------- updates ----
 
@@ -138,6 +184,13 @@ struct SourceChanged { SourceState state; bool operator==(const SourceChanged&) 
 struct SceneChanged { SceneState state; bool operator==(const SceneChanged&) const = default; };
 struct RecordingChanged { RecordingState state; bool operator==(const RecordingChanged&) const = default; };
 struct StreamChanged { StreamState state; bool operator==(const StreamChanged&) const = default; };
+
+// The whole destination list, in user order.
+struct DestinationsChanged {
+  std::vector<DestinationState> destinations;
+  bool broadcasting = false;
+  bool operator==(const DestinationsChanged&) const = default;
+};
 
 // Result of ListSources. Not part of the snapshot; query again when needed.
 struct SourcesListed {
@@ -150,7 +203,8 @@ struct SourcesListed {
 struct CommandRejected { Reason reason; bool operator==(const CommandRejected&) const = default; };
 
 using Event = std::variant<SourceChanged, SceneChanged, RecordingChanged,
-                           StreamChanged, SourcesListed, CommandRejected>;
+                           StreamChanged, SourcesListed, CommandRejected,
+                           DestinationsChanged>;
 
 // One ordered notification. Source and output events carry the full new state
 // of the affected component, including its session id and reason, so a client

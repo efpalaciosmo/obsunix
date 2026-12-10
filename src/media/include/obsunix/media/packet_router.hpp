@@ -53,17 +53,22 @@ class PacketRouter final : public PacketDistributor {
   // Do not call detach() from inside on_packet().
   void attach(OutputKind output, PacketSink& sink) override;
   void detach(OutputKind output) override;
+  void subscribe(CanvasId canvas, PacketSink& sink) override;
+  void unsubscribe(PacketSink& sink) override;
 
   // Called by the encoder side, in stream order per track. `publish_config`
-  // supplies (and caches) the codec configuration for a track.
-  void publish_config(const EncodedPacket& config);
-  void publish(const EncodedPacket& packet);
+  // supplies (and caches) the codec configuration for a track. Video belongs to
+  // `canvas` and reaches only that canvas's sinks; audio is shared by all of
+  // them and ignores `canvas`.
+  void publish_config(const EncodedPacket& config, CanvasId canvas = CanvasId::Horizontal);
+  void publish(const EncodedPacket& packet, CanvasId canvas = CanvasId::Horizontal);
 
   // Forgets cached configuration (the encoder was torn down). Only valid while
   // nothing is attached.
   void reset_stream();
 
   bool has_outputs() const;
+  // The attach(OutputKind) subscription; empty stats when there is none.
   OutputStats stats(OutputKind output) const;
 
   // Waits (up to `timeout`) until every attached output's queue has been handed

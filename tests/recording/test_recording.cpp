@@ -143,6 +143,8 @@ class FakeDistributor final : public PacketDistributor {
       ++detaches_;
     }
   }
+  void subscribe(CanvasId, PacketSink&) override {}  // recording uses attach()
+  void unsubscribe(PacketSink&) override {}
   bool attached() const { std::lock_guard l(mu_); return sink_ != nullptr; }
   int attaches() const { std::lock_guard l(mu_); return attaches_; }
   int detaches() const { std::lock_guard l(mu_); return detaches_; }

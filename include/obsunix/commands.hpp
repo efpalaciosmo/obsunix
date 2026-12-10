@@ -6,6 +6,8 @@
 #include <string_view>
 #include <variant>
 
+#include "obsunix/ids.hpp"
+#include "obsunix/scene.hpp"
 #include "obsunix/types.hpp"
 
 namespace obsunix {
@@ -25,7 +27,33 @@ struct SelectSource {
 // Release the slot's source, or cancel a pending open.
 struct RemoveSource { SourceSlot slot = SourceSlot::Screen; };
 
+// Applies a layout preset to both canvases of the active scene.
 struct SetLayout { Layout layout = Layout::ScreenOnly; };
+
+// Scenes. Allowed while outputs run; a change to the active scene is what the
+// outputs show from the next frame. Names must not be empty.
+struct CreateScene { std::string name; };  // appended and selected
+struct DuplicateScene { SceneId scene; std::string name; };  // placed after, selected
+struct RenameScene { SceneId scene; std::string name; };
+struct RemoveScene { SceneId scene; };  // the last scene cannot be removed
+struct SelectScene { SceneId scene; };
+
+// Move, resize, show, or hide one video source on one canvas of one scene.
+struct SetLayer {
+  SceneId scene;
+  CanvasId canvas = CanvasId::Horizontal;
+  SourceSlot slot = SourceSlot::Screen;
+  LayerRect rect;
+  bool visible = true;
+};
+
+// Puts the slot's layer on top of the other on that canvas, or below it.
+struct SetLayerOnTop {
+  SceneId scene;
+  CanvasId canvas = CanvasId::Horizontal;
+  SourceSlot slot = SourceSlot::Camera;
+  bool on_top = true;
+};
 
 // Linear gain in [0, MicSettings::kMaxGain].
 struct SetMicGain { float gain = 1.0f; };
@@ -41,6 +69,34 @@ struct SetDestination {
   std::string key;
 };
 
+// Streaming destinations. Names and keys follow SetDestination's rules: the key
+// is masked in state and redacted from messages. Update and Remove are rejected
+// while that destination is busy; the others are not affected.
+struct AddDestination {
+  std::string name;
+  std::string endpoint;
+  std::string key;
+  CanvasId canvas = CanvasId::Horizontal;
+};
+struct UpdateDestination {
+  DestinationId destination;
+  std::string name;
+  std::string endpoint;
+  std::optional<std::string> key;  // unset keeps the stored key
+  CanvasId canvas = CanvasId::Horizontal;
+};
+struct RemoveDestination { DestinationId destination; };
+
+// While broadcasting, enabling starts that destination and disabling stops it.
+// Disabling and enabling again retries a failed one.
+struct SetDestinationEnabled { DestinationId destination; bool enabled = true; };
+
+// Starts every enabled destination that can start; one that cannot is reported
+// Failed with the reason and does not hold back the rest. Rejected when no
+// enabled destination can start. StopBroadcast stops all of them.
+struct StartBroadcast {};
+struct StopBroadcast {};
+
 // Output starts require an available video source for the current layout. A
 // recording also needs a save location; a stream needs an rtmp:// or rtmps://
 // endpoint and a key.
@@ -52,7 +108,11 @@ struct StopStreaming {};
 using Command = std::variant<ListSources, SelectSource, RemoveSource, SetLayout,
                              SetMicGain, SetMicMuted, SetRecordingLocation,
                              SetDestination, StartRecording, StopRecording,
-                             StartStreaming, StopStreaming>;
+                             StartStreaming, StopStreaming, CreateScene,
+                             DuplicateScene, RenameScene, RemoveScene, SelectScene,
+                             SetLayer, SetLayerOnTop, AddDestination,
+                             UpdateDestination, RemoveDestination,
+                             SetDestinationEnabled, StartBroadcast, StopBroadcast>;
 
 // Stable name of the command type, safe for logs (carries no arguments, so no
 // stream key).

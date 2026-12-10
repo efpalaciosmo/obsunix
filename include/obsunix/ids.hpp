@@ -24,4 +24,12 @@ using CommandId = StrongId<struct CommandTag>;
 
 using SubscriptionId = StrongId<struct SubscriptionTag>;
 
+// A saved scene. Persisted with the scene, so it survives restarts; the core
+// allocates above the highest id it was given.
+using SceneId = StrongId<struct SceneTag>;
+
+// One configured streaming destination. Stable while it is configured; every
+// connection attempt of it gets its own SessionId.
+using DestinationId = StrongId<struct DestinationTag>;
+
 }  // namespace obsunix
