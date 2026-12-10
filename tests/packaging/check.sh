@@ -39,11 +39,15 @@ for forbidden in 'x11' 'fallback-x11' 'devices=all' 'session-bus' 'system-bus' '
 done
 printf '%s\n' "$perms" | grep -q 'sockets=.*wayland' && pass "wayland socket" || fail "wayland socket"
 printf '%s\n' "$perms" | grep -q 'shared=.*network' && pass "network (RTMP)" || fail "network (RTMP)"
-# The only filesystem access is the PipeWire socket (microphone). Anything else,
-# in particular home or host, is a broader permission than the package needs.
+# Filesystem access is the PipeWire socket (microphone) and the Videos folder
+# (recordings). Anything else, in particular home or host, is a broader
+# permission than the package needs.
 fs=$(printf '%s\n' "$perms" | sed -n 's/^filesystems=//p' | tr -d ';')
-if [ "$fs" = "xdg-run/pipewire-0" ]; then pass "filesystem access is only the PipeWire socket"; \
-else fail "filesystem access is only the PipeWire socket (got: $fs)"; fi
+case "$fs" in
+  xdg-run/pipewire-0xdg-videos|xdg-videosxdg-run/pipewire-0)
+    pass "filesystem access is only the PipeWire socket and the Videos folder" ;;
+  *) fail "filesystem access is only the PipeWire socket and the Videos folder (got: $fs)" ;;
+esac
 
 echo "application"
 v=$(flatpak run "$app" --version 2>/dev/null)

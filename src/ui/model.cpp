@@ -293,8 +293,9 @@ void build_location(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   v.location.label = "Save to";
   v.location.text = ui.location.text;
   v.location.cursor = std::min(ui.location.cursor, v.location.text.size());
-  v.location.placeholder = "/path/to/folder";
-  v.location.enabled = !recording_busy(snap.recording.phase) && !ui.choosing_recording_folder;
+  v.location.placeholder = ui.typed_location ? "/path/to/folder" : "No folder chosen";
+  v.location.enabled = ui.typed_location && !recording_busy(snap.recording.phase) &&
+                       !ui.choosing_recording_folder;
 }
 
 void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -351,6 +352,7 @@ void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
       o.hint = ui.can_choose_recording_folder ? "Choose a folder to save into" : "Enter a folder to save into";
     }
   }
+  if (!o.hint.empty()) o.action.enabled = false;
   if (ui.can_choose_recording_folder) {
     o.choose_folder = Button{"Browse…", !recording_busy(r.phase) && !ui.choosing_recording_folder,
                              ui.choosing_recording_folder, false, Tone::Neutral};
@@ -553,6 +555,49 @@ void build_prompt(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   v.prompt = std::move(out);
 }
 
+// Neither output may change format in the middle of a file or a stream.
+bool video_locked(const Snapshot& snap) {
+  return recording_busy(snap.recording.phase) || snap.broadcasting ||
+         std::any_of(snap.destinations.begin(), snap.destinations.end(),
+                     [](const DestinationState& d) { return d.busy(); });
+}
+
+string size_label(CanvasId canvas, Resolution resolution) {
+  const auto size = canvas_size(canvas, resolution);
+  return std::to_string(size.width) + "\xC3\x97" + std::to_string(size.height);
+}
+
+string megabits(std::uint32_t kbps) {
+  string out = std::to_string(kbps / 1000);
+  if (const auto tenths = kbps % 1000 / 100) out += "." + std::to_string(tenths);
+  return out;
+}
+
+void build_video(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  const auto& video = snap.video;
+  v.video.summary = string(to_string(video.resolution)) + " \xC2\xB7 " +
+                    std::to_string(video.fps) + " fps \xC2\xB7 " +
+                    megabits(video_bitrate_kbps(video)) + " Mbps" +
+                    (video.bitrate_kbps == 0 ? " (auto)" : "");
+  v.video.change = {"Change\xE2\x80\xA6", true, false, false, Tone::Neutral};
+  if (!ui.video_dialog) return;
+  VideoDialogView d;
+  d.settings = video;
+  d.locked = video_locked(snap);
+  if (d.locked) {
+    d.hint = "Stop recording and broadcasting to change these.";
+  } else if (video.fps > 30) {
+    d.hint = "60 fps needs much more CPU. A screen shared before choosing it stays at 30 "
+             "until you share it again.";
+  } else if (video.resolution == Resolution::P1080) {
+    d.hint = "1080p needs more CPU and upload speed than 720p.";
+  } else {
+    d.hint = "Used for recording and broadcasting, on both canvases.";
+  }
+  d.done = {"Done", true, false, false, Tone::Neutral};
+  v.video_dialog = std::move(d);
+}
+
 void build_editor(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   if (!ui.editor) return;
   const auto& e = *ui.editor;
@@ -573,6 +618,12 @@ void build_editor(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
                        0, std::min(e.key.cursor, e.key.text.size()))) *
                    bullet.size();
   out.canvas = e.canvas;
+  for (const CanvasId c : kAllCanvases) {
+    out.canvas_sizes[canvas_index(c)] = size_label(c, snap.video.resolution);
+  }
+  for (std::size_t i = 1; i < kStreamServices.size(); ++i) {
+    if (e.endpoint.text == kStreamServices[i].endpoint) out.service = i;
+  }
   const auto starts = [&](std::string_view prefix) {
     return std::string_view(e.endpoint.text).starts_with(prefix);
   };
@@ -581,7 +632,8 @@ void build_editor(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   } else if (snap.broadcasting && (!existing || existing->enabled)) {
     out.hint = "The broadcast is running: it connects as soon as you save.";
   } else {
-    out.hint = "The key stays hidden and is not written to logs.";
+    out.hint = ui.keys_saved ? "The key is kept in your keyring, hidden, and never logged."
+                             : "The key stays hidden and is not written to logs.";
   }
   out.save = {existing ? "Save" : "Add", true, false, false, Tone::Neutral};
   out.cancel = {"Cancel", true, false, false, Tone::Neutral};
@@ -728,15 +780,17 @@ StudioView build_view(const Snapshot& snap, const LocalUi& ui) {
   v.camera = build_source_row(snap.source(SourceSlot::Camera), ui);
   build_mic(snap, ui, v);
   build_location(snap, ui, v);
+  build_video(snap, ui, v);
   build_recording(snap, ui, v);
   build_broadcast(snap, ui, v);
   build_session(snap, ui, v);
   v.notice = ui.notice;
   // One modal layer at a time; the close dialog wins.
   build_dialog(snap, ui, v);
+  if (v.dialog) v.video_dialog.reset();
   if (!v.dialog) build_editor(snap, ui, v);
   if (!v.dialog && !v.editor) build_prompt(snap, ui, v);
-  if (!v.dialog && !v.editor && !v.prompt) build_menu(snap, ui, v);
+  if (!v.dialog && !v.editor && !v.prompt && !v.video_dialog) build_menu(snap, ui, v);
   return v;
 }
 
@@ -750,7 +804,20 @@ std::vector<ControlId> focus_order(const StudioView& v) {
     add(control(Action::StopOutputsAndClose), v.dialog->stop_and_close.enabled);
     return order;
   }
+  if (v.video_dialog) {
+    const bool open = !v.video_dialog->locked;
+    for (const auto r : kResolutions) {
+      add(control(Action::VideoResolution, static_cast<std::int64_t>(r)), open);
+    }
+    for (const auto fps : kFrameRates) add(control(Action::VideoFrameRate, fps), open);
+    for (const auto kbps : kBitratesKbps) add(control(Action::VideoBitrate, kbps), open);
+    add(control(Action::CloseVideo));
+    return order;
+  }
   if (v.editor) {
+    for (std::size_t i = 0; i < kStreamServices.size(); ++i) {
+      add(control(Action::DestinationService, static_cast<std::int64_t>(i)));
+    }
     add(control(Action::FieldDestinationName));
     add(control(Action::FieldEndpoint));
     add(control(Action::FieldKey));
@@ -800,7 +867,8 @@ std::vector<ControlId> focus_order(const StudioView& v) {
   add(control(Action::MicGain));
   add(control(Action::ToggleMute));
 
-  // Right column: recording, then the broadcast.
+  // Right column: video, recording, then the broadcast.
+  add(control(Action::OpenVideo));
   add(control(Action::EditLocation), v.location.enabled);
   add(control(Action::ChooseRecordingFolder),
       v.recording.choose_folder && v.recording.choose_folder->enabled);

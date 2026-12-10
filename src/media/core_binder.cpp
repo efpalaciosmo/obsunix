@@ -12,6 +12,12 @@ void CoreMediaBinder::apply_scene(const SceneState& scene) {
   engine_.set_mic_settings(scene.mic);
 }
 
+void CoreMediaBinder::apply_video(const VideoSettings& video) {
+  const auto size = canvas_size(CanvasId::Horizontal, video.resolution);
+  // The core only offers sizes and rates the engine takes.
+  (void)engine_.set_video(size.width, size.height, video.fps, video_bitrate_kbps(video));
+}
+
 void CoreMediaBinder::apply_source(const SourceState& source) {
   const auto index = slot_index(source.slot);
   if (source.status == SourceStatus::Active && source.session) {
@@ -29,6 +35,8 @@ void CoreMediaBinder::apply_source(const SourceState& source) {
 }
 
 void CoreMediaBinder::on_snapshot(const Snapshot& snapshot) {
+  // Untouched settings leave the engine as it was configured.
+  if (snapshot.video != VideoSettings{}) apply_video(snapshot.video);
   apply_scene(snapshot.scene);
   for (const auto& source : snapshot.sources) apply_source(source);
 }
@@ -38,6 +46,8 @@ void CoreMediaBinder::on_update(const Update& update) {
     apply_scene(scene->state);
   } else if (const auto* source = std::get_if<SourceChanged>(&update.event)) {
     apply_source(source->state);
+  } else if (const auto* video = std::get_if<VideoChanged>(&update.event)) {
+    apply_video(video->settings);
   }
 }
 

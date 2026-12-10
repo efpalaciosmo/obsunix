@@ -45,7 +45,8 @@ void init_pipewire_once() {
 
 class Receiver final : public StreamReceiver {
  public:
-  explicit Receiver(const Clock& clock) : clock_(clock) {}
+  Receiver(const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps)
+      : clock_(clock), max_fps_(std::move(max_fps)) {}
 
   ~Receiver() override {
     if (!loop_) return;
@@ -112,10 +113,11 @@ class Receiver final : public StreamReceiver {
     std::uint8_t storage[1024];
     spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
     const spa_rectangle def_size{1920, 1080}, min_size{1, 1}, max_size{16384, 16384};
-    // The media engine composes at 30 fps, so frames beyond that are read
-    // and copied (33 MB each at 4K) only to be dropped. Ask the compositor for
-    // at most 30; a source that is slower is still accepted.
-    const spa_fraction def_rate{30, 1}, min_rate{0, 1}, max_rate{30, 1};
+    // Frames beyond the rate the media engine composes at are read and copied
+    // (33 MB each at 4K) only to be dropped. Ask the compositor for no more
+    // than that; a source that is slower is still accepted.
+    const spa_fraction max_rate{max_fps_ ? max_fps_->load() : 30u, 1};
+    const spa_fraction def_rate = max_rate, min_rate{0, 1};
     // Two offers, preferred first. Some compositors (niri) share DMA-BUFs only;
     // linear ones can be mapped and copied by the CPU, so that is the single
     // modifier we accept. Others share plain memory, which needs no modifier.
@@ -346,6 +348,7 @@ class Receiver final : public StreamReceiver {
   }
 
   const Clock& clock_;
+  std::shared_ptr<const std::atomic<std::uint32_t>> max_fps_;
   std::weak_ptr<StreamListener> listener_;
   pw_thread_loop* loop_ = nullptr;
   pw_context* context_ = nullptr;
@@ -363,17 +366,22 @@ class Receiver final : public StreamReceiver {
 
 class Factory final : public StreamReceiverFactory {
  public:
-  explicit Factory(const Clock& clock) : clock_(clock) {}
-  std::shared_ptr<StreamReceiver> create() override { return std::make_shared<Receiver>(clock_); }
+  Factory(const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps)
+      : clock_(clock), max_fps_(std::move(max_fps)) {}
+  std::shared_ptr<StreamReceiver> create() override {
+    return std::make_shared<Receiver>(clock_, max_fps_);
+  }
 
  private:
   const Clock& clock_;
+  std::shared_ptr<const std::atomic<std::uint32_t>> max_fps_;
 };
 
 }  // namespace
 
-std::shared_ptr<StreamReceiverFactory> make_pipewire_receiver_factory(const Clock& clock) {
-  return std::make_shared<Factory>(clock);
+std::shared_ptr<StreamReceiverFactory> make_pipewire_receiver_factory(
+    const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps) {
+  return std::make_shared<Factory>(clock, std::move(max_fps));
 }
 
 }  // namespace obsunix::screencast

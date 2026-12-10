@@ -27,12 +27,28 @@ if is_variable('obsunix_streaming_dep')
   app_args += '-DOBSUNIX_APP_HAVE_STREAMING'
 endif
 
+# Stream keys are kept in the desktop's keyring when libsecret is there.
+secret_dep = dependency('libsecret-1', required: false)
+if secret_dep.found()
+  app_deps += secret_dep
+  app_args += '-DOBSUNIX_APP_HAVE_SECRET'
+endif
+
+# GLib names the user's Videos folder, the default place for recordings.
+glib_dep = dependency('glib-2.0', required: false)
+if glib_dep.found()
+  app_deps += glib_dep
+  app_args += '-DOBSUNIX_APP_HAVE_GLIB'
+endif
+
 obsunix_app_lib = static_library(
   'obsunix-app',
   'bootstrap.cpp',
   'composition.cpp',
   'output_guard.cpp',
   'scene_store.cpp',
+  'secret_keys.cpp',
+  'settings_store.cpp',
   'source_feed.cpp',
   include_directories: obsunix_inc,
   dependencies: app_deps,

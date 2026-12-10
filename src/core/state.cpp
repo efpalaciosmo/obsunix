@@ -44,6 +44,8 @@ void apply_update(Snapshot& snapshot, const Update& update) {
         } else if constexpr (std::is_same_v<T, DestinationsChanged>) {
           snapshot.destinations = event.destinations;
           snapshot.broadcasting = event.broadcasting;
+        } else if constexpr (std::is_same_v<T, VideoChanged>) {
+          snapshot.video = event.settings;
         }
         // SourcesListed and CommandRejected do not change the snapshot.
       },

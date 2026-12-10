@@ -131,6 +131,7 @@ struct Snapshot {
   std::vector<DestinationState> destinations;
   // Between StartBroadcast and StopBroadcast, whatever each destination does.
   bool broadcasting = false;
+  VideoSettings video;
 
   const DestinationState* destination(DestinationId id) const noexcept {
     for (const auto& d : destinations) {
@@ -180,6 +181,8 @@ struct DestinationsChanged {
   bool operator==(const DestinationsChanged&) const = default;
 };
 
+struct VideoChanged { VideoSettings settings; bool operator==(const VideoChanged&) const = default; };
+
 // Result of ListSources. Not part of the snapshot; query again when needed.
 struct SourcesListed {
   SourceSlot slot = SourceSlot::Screen;
@@ -192,7 +195,7 @@ struct CommandRejected { Reason reason; bool operator==(const CommandRejected&) 
 
 using Event = std::variant<SourceChanged, SceneChanged, RecordingChanged,
                            SourcesListed, CommandRejected,
-                           DestinationsChanged>;
+                           DestinationsChanged, VideoChanged>;
 
 // One ordered notification. Source and output events carry the full new state
 // of the affected component, including its session id and reason, so a client

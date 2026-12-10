@@ -245,9 +245,20 @@ std::vector<Scenario> scenarios() {
        }},
       {"notice", "core refused a command; reason shown",
        [](Rig& r) {
+         base_scene(r);
          r.core.submit(SetRecordingLocation{"/home/me/Videos"});
          r.pump();
+         r.core.submit(RemoveSource{SourceSlot::Screen});
+         r.core.submit(RemoveSource{SourceSlot::Camera});
          r.click(control(Action::ToggleRecording));
+       }},
+      {"video-settings", "resolution, frame rate and bitrate",
+       [](Rig& r) {
+         base_scene(r);
+         r.core.submit(SetVideoSettings{VideoSettings{Resolution::P1080, 60, 0}});
+         r.pump();
+         r.click(control(Action::OpenVideo));
+         r.feed_preview(5.0);
        }},
       {"keyboard-focus", "Tab focus ring on the horizontal canvas",
        [](Rig& r) {

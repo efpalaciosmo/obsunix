@@ -251,8 +251,12 @@ OBSUNIX_TEST(editors_and_prompts_are_modal_and_fit_the_smallest_window) {
     for (const auto& id : focus_order(rig.ctl.view())) CHECK(rig.has_hit(id));
   };
   rig.click(control(Action::AddDestination));
-  only({Action::FieldDestinationName, Action::FieldEndpoint, Action::FieldKey,
-        Action::DestinationCanvas, Action::SaveDestination, Action::CancelDestination});
+  only({Action::DestinationService, Action::FieldDestinationName, Action::FieldEndpoint,
+        Action::FieldKey, Action::DestinationCanvas, Action::SaveDestination,
+        Action::CancelDestination});
+  rig.key(Key::Escape);
+  rig.click(control(Action::OpenVideo));
+  only({Action::VideoResolution, Action::VideoFrameRate, Action::VideoBitrate, Action::CloseVideo});
   rig.key(Key::Escape);
   rig.click(control(Action::NewScene));
   only({Action::FieldSceneName, Action::ConfirmPrompt, Action::CancelPrompt});

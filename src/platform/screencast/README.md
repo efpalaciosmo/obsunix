@@ -14,6 +14,8 @@ auto screen = obsunix::screencast::make_desktop_screencast_adapter(&video_sink, 
 // pass *screen as CoreAdapters::screen
 ```
 
+An optional third argument, a shared atomic frame rate, caps what the compositor is asked for (30 when absent); it is read when a stream connects.
+
 `video_sink` receives `on_video_frame(SourceSlot::Screen, session, frame)` for opened sessions only. The adapter owns two threads (a GLib loop for D-Bus, a PipeWire loop per open stream) and a small release thread. `backend_support()` reports whether this build has the portal client and the PipeWire receiver. A build without either still returns a working adapter whose `open` fails with `Unavailable` and a message naming the missing part.
 
 ## Layout

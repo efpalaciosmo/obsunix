@@ -110,6 +110,14 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   // thread when run_thread is set; otherwise by the owner.
   MediaTime advance_to(MediaTime now);
 
+  // ---- output format (thread-safe) ----
+  // Changes the size of the horizontal canvas (the vertical one follows), the
+  // frame rate and the video bitrate, with a keyframe every two seconds. Meant
+  // for when no output is attached: a running video encoder is replaced, which
+  // an output in the middle of a stream or file cannot follow.
+  std::expected<void, Reason> set_video(std::uint32_t width, std::uint32_t height,
+                                        std::uint32_t fps, std::uint32_t bitrate_kbps);
+
   // ---- scene state (thread-safe; applies from the next frame / audio chunk) ----
   // The layers to compose on both canvases (CoreMediaBinder passes the core's
   // active scene).

@@ -35,6 +35,8 @@ StudioController::StudioController(SubmitFn submit, const Clock& clock, StudioHo
     : submit_(std::move(submit)), clock_(clock), hooks_(std::move(hooks)) {
   ui_.can_open_folder = static_cast<bool>(hooks_.open_folder);
   ui_.can_choose_recording_folder = static_cast<bool>(hooks_.choose_recording_folder);
+  ui_.typed_location = hooks_.typed_location;
+  ui_.keys_saved = hooks_.keys_saved;
 }
 
 // ---------------------------------------------------------------- state ----
@@ -218,6 +220,7 @@ void StudioController::open_prompt(ScenePrompt::Kind kind, SceneId scene) {
 void StudioController::close_modal(ControlId back_to) {
   ui_.prompt.reset();
   ui_.editor.reset();
+  ui_.video_dialog = false;
   focus_ = back_to;
   mark();
 }
@@ -594,6 +597,46 @@ void StudioController::activate(ControlId id) {
         submit(StartBroadcast{});
       }
       break;
+    case Action::OpenVideo:
+      cancel_drag();
+      ui_.video_dialog = true;
+      focus_ = control(Action::CloseVideo);
+      mark();
+      break;
+    case Action::CloseVideo: close_modal(control(Action::OpenVideo)); break;
+    case Action::VideoResolution:
+    case Action::VideoFrameRate:
+    case Action::VideoBitrate: {
+      if (!ui_.video_dialog) break;
+      VideoSettings next = snapshot_.video;
+      if (id.action == Action::VideoResolution) next.resolution = static_cast<Resolution>(id.arg);
+      if (id.action == Action::VideoFrameRate) next.fps = static_cast<std::uint32_t>(id.arg);
+      if (id.action == Action::VideoBitrate) next.bitrate_kbps = static_cast<std::uint32_t>(id.arg);
+      if (next != snapshot_.video) submit(SetVideoSettings{next});
+      break;
+    }
+    case Action::DestinationService: {
+      if (!ui_.editor) break;
+      const auto index = static_cast<std::size_t>(id.arg);
+      if (index >= kStreamServices.size()) break;
+      // A name or URL the user typed stays; one filled in from a service follows.
+      const auto from_service = [](const std::string& text, auto member) {
+        return text.empty() || std::any_of(kStreamServices.begin() + 1, kStreamServices.end(),
+                                           [&](const StreamService& s) { return text == s.*member; });
+      };
+      const StreamService& service = kStreamServices[index];
+      if (index != 0) {
+        ui_.editor->endpoint = filled(service.endpoint);
+        if (from_service(ui_.editor->name.text, &StreamService::name)) {
+          ui_.editor->name = filled(service.name);
+        }
+      } else if (from_service(ui_.editor->endpoint.text, &StreamService::endpoint)) {
+        ui_.editor->endpoint = {};
+        if (from_service(ui_.editor->name.text, &StreamService::name)) ui_.editor->name = {};
+      }
+      mark();
+      break;
+    }
     case Action::FieldDestinationName:
     case Action::FieldEndpoint:
     case Action::FieldKey: break;  // focus is enough
@@ -764,6 +807,14 @@ void StudioController::key_press(const KeyEvent& e) {
       }
       return edit_key(e, *field);
     }
+    if (arrow) return move_focus(direction);
+    if (press) return activate_focus();
+    return;
+  }
+
+  if (v.video_dialog) {
+    if (e.key == Key::Escape) return activate(control(Action::CloseVideo));
+    if (e.key == Key::Tab) return move_focus(e.shift ? -1 : 1);
     if (arrow) return move_focus(direction);
     if (press) return activate_focus();
     return;

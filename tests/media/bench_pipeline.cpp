@@ -12,7 +12,7 @@
 // camera's PipeWire loop thread. See src/media/README.md for the measurements.
 //
 //   obsunix-media-bench [--seconds N] [--warmup N] [--screen WxH] [--camera WxH]
-//                       [--camera-format mjpg|yuy2|nv12] [--canvas WxH]
+//                       [--camera-format mjpg|yuy2|nv12] [--canvas WxH] [--fps N] [--bitrate KBPS]
 //                       [--layout overlay|screen|camera] [--screen-fps N]
 //                       [--preview-hz N] [--outputs none|one|both]
 //                       [--vertical off|preview|output] [--vertical-framing preset|fill]
@@ -68,6 +68,8 @@ struct Options {
   std::string camera_format = "mjpg";
   std::string layout = "overlay";
   int screen_fps = 30;
+  int fps = 30;
+  int bitrate = 3000;
   int camera_fps = 30;
   int preview_hz = 60;  // 0: nobody takes the preview (window hidden)
   std::string outputs = "one";       // sinks on the horizontal canvas
@@ -556,6 +558,9 @@ void run_pipeline(const Options& o) {
   MediaConfig cfg;
   cfg.width = o.canvas.width;
   cfg.height = o.canvas.height;
+  cfg.fps = static_cast<std::uint32_t>(o.fps);
+  cfg.video_bitrate_kbps = static_cast<std::uint32_t>(o.bitrate);
+  cfg.keyframe_interval_frames = 2 * cfg.fps;
   cfg.video_encoder = o.video_encoder;
   auto made = MediaEngine::create(cfg, clock, preview, o.vertical == "off" ? nullptr : &vertical_preview);
   if (!made) {
@@ -813,6 +818,8 @@ int main(int argc, char** argv) {
     else if (a == "--camera-format") o.camera_format = next();
     else if (a == "--layout") o.layout = next();
     else if (a == "--screen-fps") o.screen_fps = std::atoi(next().c_str());
+    else if (a == "--fps") o.fps = std::atoi(next().c_str());
+    else if (a == "--bitrate") o.bitrate = std::atoi(next().c_str());
     else if (a == "--preview-hz") o.preview_hz = std::atoi(next().c_str());
     else if (a == "--outputs") o.outputs = next();
     else if (a == "--vertical") o.vertical = next();

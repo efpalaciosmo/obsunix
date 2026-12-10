@@ -1,9 +1,15 @@
 #include "obsunix/media/compositor.hpp"
 
+#include <pthread.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
+#include <functional>
+#include <mutex>
+#include <thread>
 
 namespace obsunix::media {
 
@@ -108,10 +114,70 @@ inline Rgb yuv709(std::int32_t y, std::int32_t u, std::int32_t v) {
           static_cast<std::int32_t>(clamp8((c + 459 * e + 128) >> 8))};           // R: 1.793
 }
 
-template <bool ThreeTaps, typename Fetch>
+// A few helpers that share the rows of a large picture: scaling a 4K screen to
+// 1080p is more than one core can do 60 times a second.
+class BandPool {
+ public:
+  static BandPool& instance() {
+    static BandPool pool(std::clamp(std::thread::hardware_concurrency() / 4, 1u, 3u));
+    return pool;
+  }
+
+  unsigned bands() const { return static_cast<unsigned>(threads_.size()) + 1; }
+
+  // Calls job(band) for every band, here and on the helpers, and returns when
+  // all of them are done.
+  void run(const std::function<void(unsigned)>& job) {
+    std::lock_guard one_picture(call_mutex_);
+    std::unique_lock lock(mutex_);
+    job_ = &job;
+    next_ = 0;
+    count_ = bands();
+    wake_.notify_all();
+    work(lock);
+    done_.wait(lock, [this] { return running_ == 0; });
+    count_ = next_ = 0;
+  }
+
+ private:
+  explicit BandPool(unsigned helpers) {
+    for (unsigned i = 0; i < helpers; ++i) {
+      threads_.emplace_back([this](std::stop_token stop) {
+        pthread_setname_np(pthread_self(), "obsunix-scale");
+        std::unique_lock lock(mutex_);
+        while (wake_.wait(lock, stop, [this] { return next_ < count_; })) work(lock);
+      });
+    }
+  }
+
+  void work(std::unique_lock<std::mutex>& lock) {
+    while (next_ < count_) {
+      const unsigned band = next_++;
+      ++running_;
+      lock.unlock();
+      (*job_)(band);
+      lock.lock();
+      if (--running_ == 0) done_.notify_all();
+    }
+  }
+
+  std::mutex call_mutex_, mutex_;
+  std::condition_variable_any wake_;
+  std::condition_variable done_;
+  const std::function<void(unsigned)>* job_ = nullptr;
+  unsigned next_ = 0, count_ = 0, running_ = 0;
+  std::vector<std::jthread> threads_;  // last: stopped and joined first
+};
+
+// Pictures smaller than this are not worth waking the helpers for.
+constexpr std::uint64_t kBandedPixels = 500'000;
+
+// `Fixed` is the tap count of both axes when it is constant, else 0.
+template <int Fixed, typename Fetch>
 void blit_taps(const Fetch& fetch, const std::vector<Taps>& xt, const std::vector<Taps>& yt,
-               Rect dst, std::byte* canvas, std::size_t canvas_stride) {
-  for (std::uint32_t dy = 0; dy < dst.height; ++dy) {
+               Rect dst, std::byte* canvas, std::size_t canvas_stride, std::uint32_t first,
+               std::uint32_t last) {
+  for (std::uint32_t dy = first; dy < last; ++dy) {
     auto* row = reinterpret_cast<std::uint8_t*>(canvas) +
                 static_cast<std::size_t>(dst.y + dy) * canvas_stride +
                 static_cast<std::size_t>(dst.x) * 4;
@@ -119,8 +185,8 @@ void blit_taps(const Fetch& fetch, const std::vector<Taps>& xt, const std::vecto
     for (std::uint32_t dx = 0; dx < dst.width; ++dx) {
       const Taps& tx = xt[dx];
       std::int32_t b = 0, g = 0, r = 0;
-      for (int j = 0; j < (ThreeTaps ? 3 : ty.count); ++j) {
-        for (int i = 0; i < (ThreeTaps ? 3 : tx.count); ++i) {
+      for (int j = 0; j < (Fixed ? Fixed : ty.count); ++j) {
+        for (int i = 0; i < (Fixed ? Fixed : tx.count); ++i) {
           const Rgb p = fetch(tx.index[i], ty.index[j]);
           const std::int32_t w = tx.weight[i] * ty.weight[j];
           b += p.b * w;
@@ -144,13 +210,25 @@ void blit(const Fetch& fetch, Size src, Rect dst, Rect clip, std::byte* canvas,
           std::size_t canvas_stride) {
   const auto xt = make_taps(src.width, dst.width, static_cast<std::uint32_t>(clip.x - dst.x), clip.width);
   const auto yt = make_taps(src.height, dst.height, static_cast<std::uint32_t>(clip.y - dst.y), clip.height);
-  // Three taps are used only for downscaling, where the count is constant
-  // along each axis. Let the compiler unroll this common 4K-to-720p filter.
-  if (xt.front().count == 3 && yt.front().count == 3) {
-    blit_taps<true>(fetch, xt, yt, clip, canvas, canvas_stride);
-  } else {
-    blit_taps<false>(fetch, xt, yt, clip, canvas, canvas_stride);
-  }
+  // Downscaling uses the same tap count all along each axis. Let the compiler
+  // unroll the two common filters, 4K to 720p (3x) and 4K to 1080p (2x).
+  const bool shrinks = dst.width < src.width && dst.height < src.height;
+  const int tx = xt.front().count, ty = yt.front().count;
+  const auto rows = [&](std::uint32_t first, std::uint32_t last) {
+    if (shrinks && tx == 3 && ty == 3) {
+      blit_taps<3>(fetch, xt, yt, clip, canvas, canvas_stride, first, last);
+    } else if (shrinks && tx == 2 && ty == 2) {
+      blit_taps<2>(fetch, xt, yt, clip, canvas, canvas_stride, first, last);
+    } else {
+      blit_taps<0>(fetch, xt, yt, clip, canvas, canvas_stride, first, last);
+    }
+  };
+  if (std::uint64_t{clip.width} * clip.height < kBandedPixels) return rows(0, clip.height);
+  BandPool& pool = BandPool::instance();
+  const std::uint32_t bands = pool.bands();
+  pool.run([&](unsigned band) {
+    rows(clip.height * band / bands, clip.height * (band + 1) / bands);
+  });
 }
 
 void draw(const VideoFrame& f, Rect dst, Rect clip, std::byte* canvas, std::size_t canvas_stride) {

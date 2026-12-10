@@ -26,6 +26,7 @@
 #include "obsunix/preview.hpp"
 #include "obsunix/screencast/portal.hpp"
 #include "obsunix/screencast/stream_receiver.hpp"
+#include "settings_store.hpp"
 
 namespace obsunix::app {
 
@@ -49,6 +50,13 @@ struct CompositionOptions {
 
   // Where scenes are loaded from and saved to. Empty: they are not persisted.
   std::filesystem::path scene_file;
+
+  // Where video settings, the recording folder and the destinations are kept.
+  // Empty: they are not persisted. `keys` holds the stream keys (null: they are
+  // typed again each time), and `recording_folder` is used until one is chosen.
+  std::filesystem::path settings_file;
+  std::shared_ptr<KeyStore> keys;
+  std::filesystem::path recording_folder;
 
   // The media clock. Null: a SteadyClock owned by the composition.
   Clock* clock = nullptr;

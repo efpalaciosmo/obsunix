@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "obsunix/adapters.hpp"
@@ -74,6 +75,10 @@ class Core {
   void unsubscribe(SubscriptionId subscription);
 
   Snapshot snapshot() const;
+
+  // The stored key of a destination, empty if it has none. Only for the host's
+  // secret store (core thread): never log it, show it, or put it in a Reason.
+  std::string stream_key(DestinationId destination) const;
 
   // Event sinks to hand to adapters (they already receive them in open/start).
   CaptureEvents& capture_events();

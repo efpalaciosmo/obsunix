@@ -2,7 +2,7 @@
 
 Composition of the horizontal and vertical canvases, timing, previews, and
 software H.264/AAC encoding behind the core's `VideoSink`, `AudioSink`, and
-`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/2`. No
+`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/3`. No
 public header under `include/obsunix/` was changed.
 
 ## Entry points
@@ -50,6 +50,11 @@ core.subscribe(binder);
   clock reading at `start()`. Outputs rebase by subtracting the first keyframe's pts.
   Source frame `pts` values are not used for composition (latest frame per slot wins, a still
   screen simply repeats); mic blocks are concatenated in arrival order, not placed by pts.
+* **Video settings.** `set_video()` changes canvas size, frame rate and bitrate while nothing is being encoded
+  (`CoreMediaBinder` passes the core's `VideoSettings`). Previews are published at 30 fps at most. Pictures over
+  half a megapixel are scaled in bands on up to four threads. With synthetic sources on a 12-core desktop,
+  1080p60 held every frame from a 4K screen, using about 3 cores for the horizontal output and 4.7 with the
+  vertical one too (x264 `veryfast`).
 * **Two canvases.** The horizontal canvas is `MediaConfig::width`×`height` (1280×720); the vertical one is the
   same size turned on its side (720×1280). Both are composed on the engine thread from the same latest source
   frames, each following its own layers of the scene last given to `set_scene` (the core's active scene).

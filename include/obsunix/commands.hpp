@@ -90,6 +90,18 @@ struct SetDestinationEnabled { DestinationId destination; bool enabled = true; }
 struct StartBroadcast {};
 struct StopBroadcast {};
 
+// How the canvases are encoded. Rejected while a recording or a destination is
+// busy, or while the broadcast runs.
+struct SetVideoSettings { VideoSettings settings; };
+
+// For a host that keeps keys in a secret store: supplies the saved key of a
+// destination that has none. Ignored if it already has one, so a key the user
+// typed meanwhile wins.
+struct RestoreStreamKey {
+  DestinationId destination;
+  std::string key;
+};
+
 // Output starts require an available video source on their canvas of the active
 // scene. A recording also needs a save location; a destination needs an rtmp://
 // or rtmps:// endpoint and a key.
@@ -102,7 +114,8 @@ using Command = std::variant<ListSources, SelectSource, RemoveSource, SetLayout,
                              DuplicateScene, RenameScene, RemoveScene, SelectScene,
                              SetLayer, SetLayerOnTop, AddDestination,
                              UpdateDestination, RemoveDestination,
-                             SetDestinationEnabled, StartBroadcast, StopBroadcast>;
+                             SetDestinationEnabled, StartBroadcast, StopBroadcast,
+                             SetVideoSettings, RestoreStreamKey>;
 
 // Stable name of the command type, safe for logs (carries no arguments, so no
 // stream key).

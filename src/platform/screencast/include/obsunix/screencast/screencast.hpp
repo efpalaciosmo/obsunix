@@ -3,6 +3,8 @@
 // Entry point for P7: the screen-capture adapter wired to the real desktop
 // (GDBus portal client and PipeWire receiver) where they are built in.
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 
 #include "obsunix/adapters.hpp"
@@ -22,7 +24,10 @@ BackendSupport backend_support() noexcept;
 
 // `sink` receives frames of opened sessions (may be null). `clock` supplies a
 // timestamp for frames whose buffers carry none and must outlive the adapter.
-std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(VideoSink* sink,
-                                                                const Clock& clock);
+// `max_fps` (30 when null) is read each time a stream connects: raising it
+// affects sources selected afterwards.
+std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(
+    VideoSink* sink, const Clock& clock,
+    std::shared_ptr<const std::atomic<std::uint32_t>> max_fps = {});
 
 }  // namespace obsunix::screencast

@@ -440,3 +440,34 @@ OBSUNIX_TEST(canvases_sinks_coming_and_going_on_other_threads_never_strand_a_sub
   CHECK(wait_until([&] { return !engine.stats().encoder_running; }));
   engine.stop();
 }
+
+OBSUNIX_TEST(canvases_new_video_settings_change_size_and_rate_of_the_next_output) {
+  Rig rig;
+  rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(640, 360, kRed));
+  CollectingSink before;
+  rig.engine->subscribe(CanvasId::Horizontal, before);
+  rig.run(seconds(1));
+  rig.engine->unsubscribe(before);
+  rig.run(milliseconds(100));
+
+  REQUIRE(rig.engine->set_video(640, 360, 60, 2000).has_value());
+  CHECK(!rig.engine->set_video(641, 360, 60, 2000).has_value());  // odd width
+
+  CollectingSink after;
+  rig.engine->subscribe(CanvasId::Horizontal, after);
+  std::uint64_t previews = 0;
+  rig.run(seconds(1), [&] {
+    if (rig.preview.take()) ++previews;
+  });
+  rig.engine->unsubscribe(after);
+
+  const auto video = media_of(after.packets(), TrackKind::Video);
+  CHECK(video.size() >= 55 && video.size() <= 62);
+  check_continuous(video, milliseconds(16), milliseconds(17));
+  CHECK(previews >= 28 && previews <= 32);  // shown at 30 although encoded at 60
+  const Decoded decoded(after.packets());
+  CHECK_EQ(decoded.frames.front().width, 640u);
+  CHECK_EQ(decoded.frames.front().height, 360u);
+  CHECK(decode_video(before.packets()).front().width == 320u);
+  CHECK(video.front().pts > media_of(before.packets(), TrackKind::Video).back().pts);
+}

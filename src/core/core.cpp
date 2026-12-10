@@ -530,6 +530,36 @@ struct Core::Impl {
     commit(next, id);
   }
 
+  void execute(CommandId id, const SetVideoSettings& c) {
+    const auto& v = c.settings;
+    if (std::find(kFrameRates.begin(), kFrameRates.end(), v.fps) == kFrameRates.end() ||
+        std::find(kResolutions.begin(), kResolutions.end(), v.resolution) == kResolutions.end() ||
+        (v.bitrate_kbps != 0 && (v.bitrate_kbps < VideoSettings::kMinBitrateKbps ||
+                                 v.bitrate_kbps > VideoSettings::kMaxBitrateKbps))) {
+      return reject(id, "Unsupported video settings");
+    }
+    if (v == state.video) return;
+    const bool streaming =
+        state.broadcasting || std::any_of(state.destinations.begin(), state.destinations.end(),
+                                          [](const DestinationState& d) { return d.busy(); });
+    if (streaming || recording_busy(state.recording.phase)) {
+      return reject(id, "Stop recording and broadcasting before changing the video settings");
+    }
+    state.video = v;
+    emit(VideoChanged{v}, id);
+  }
+
+  void execute(CommandId id, const RestoreStreamKey& c) {
+    DestinationState* d = find_destination(c.destination);
+    if (!d || c.key.empty() || d->destination.key_set || d->busy()) return;
+    destination_keys[c.destination.value] = c.key;
+    set_view(*d, d->destination.endpoint, c.key);
+    d->phase = StreamPhase::Idle;
+    d->reason.reset();
+    emit_destinations(id);
+    if (state.broadcasting && d->enabled) start_destination(c.destination, id);
+  }
+
   void execute(CommandId id, const SetRecordingLocation& c) {
     if (recording_busy(state.recording.phase)) {
       return reject(id, "The save location cannot change during a recording");
@@ -793,6 +823,11 @@ void Core::unsubscribe(SubscriptionId subscription) {
 }
 
 Snapshot Core::snapshot() const { return impl_->state; }
+
+std::string Core::stream_key(DestinationId destination) const {
+  const auto it = impl_->destination_keys.find(destination.value);
+  return it == impl_->destination_keys.end() ? std::string{} : it->second;
+}
 
 CaptureEvents& Core::capture_events() { return impl_->capture_sink; }
 RecordingEvents& Core::recording_events() { return impl_->recording_sink; }

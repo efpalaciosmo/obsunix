@@ -50,8 +50,9 @@ BackendSupport backend_support() noexcept {
   return s;
 }
 
-std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(VideoSink* sink,
-                                                                const Clock& clock) {
+std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(
+    VideoSink* sink, const Clock& clock,
+    std::shared_ptr<const std::atomic<std::uint32_t>> max_fps) {
   ScreenCastDeps deps;
   deps.sink = sink;
 #ifdef OBSUNIX_SCREENCAST_HAVE_GDBUS
@@ -60,9 +61,10 @@ std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(VideoSink* sink,
   deps.portal = std::make_shared<MissingPortal>();
 #endif
 #ifdef OBSUNIX_SCREENCAST_HAVE_PIPEWIRE
-  deps.receivers = make_pipewire_receiver_factory(clock);
+  deps.receivers = make_pipewire_receiver_factory(clock, std::move(max_fps));
 #else
   (void)clock;
+  (void)max_fps;
   deps.receivers = std::make_shared<MissingReceivers>();
 #endif
   return make_screencast_adapter(std::move(deps));

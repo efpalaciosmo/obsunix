@@ -89,6 +89,15 @@ void put(std::ostream& os, const std::vector<DestinationState>& list, bool broad
   }
 }
 
+void put(std::ostream& os, const VideoSettings& v) {
+  os << "video " << to_string(v.resolution) << " fps=" << v.fps << " bitrate=";
+  if (v.bitrate_kbps == 0) {
+    os << "auto";
+  } else {
+    os << v.bitrate_kbps;
+  }
+}
+
 }  // namespace
 
 std::string to_text(const Update& update) {
@@ -106,6 +115,8 @@ std::string to_text(const Update& update) {
           put(os, e.reason);
         } else if constexpr (std::is_same_v<T, DestinationsChanged>) {
           put(os, e.destinations, e.broadcasting);
+        } else if constexpr (std::is_same_v<T, VideoChanged>) {
+          put(os, e.settings);
         } else {
           put(os, e.state);
         }
@@ -126,6 +137,8 @@ std::string to_text(const Snapshot& snapshot) {
   put(os, snapshot.recording);
   os << '\n';
   put(os, snapshot.destinations, snapshot.broadcasting);
+  os << '\n';
+  put(os, snapshot.video);
   os << '\n';
   return os.str();
 }

@@ -1,6 +1,6 @@
 # Studio UI
 
-Contract revision used: `obsunix-contract/2`. Owned paths: `src/ui/`, `tests/ui/`.
+Contract revision used: `obsunix-contract/3`. Owned paths: `src/ui/`, `tests/ui/`.
 
 ## What is here
 
@@ -27,7 +27,10 @@ renderer are always built.
   it, drag a corner of the selected layer to resize it. A layer without a picture is drawn as a labelled
   box, so scenes can be composed before any source or video exists. A preset is highlighted only while
   both canvases still match it.
-* **Right: recording and broadcast.** Each destination has its own switch, canvas (16:9 or 9:16), state,
+* **Right: video, recording and broadcast.** The video card shows resolution, frame rate and bitrate;
+  *Change…* opens them (1080p/720p/480p, 24/30/60, automatic or fixed bitrate), locked while an output runs.
+  The destination editor offers YouTube, Twitch, Facebook or a custom server. The Twitch preset is its
+  global RTMP ingest, without TLS. Each destination has its own switch, canvas (16:9 or 9:16), state,
   elapsed time, failure or reconnection reason, *Retry* and *Edit*. One button starts or stops the
   broadcast. A destination cannot be edited or removed while it is connecting, live, reconnecting or
   stopping; switch it off first.
@@ -85,7 +88,8 @@ Hooks and feeds the host supplies (all optional):
   source.
 * **Scaling.** Layout is in logical pixels; the renderers apply the scale (fractional via
   `wp_fractional_scale_v1` + `wp_viewporter`, else the integer buffer scale). Minimum window is `kMinWindow`
-  (1080×660) and is announced to the compositor. Well below it, the center column is not usable.
+  (940×660, so it fits half of a 1920-wide output) and is announced to the compositor. Well below it, the center
+  column is not usable.
 * **Fonts.** `JetBrainsMono Nerd Font` through fontconfig; any fallback fontconfig picks otherwise.
 
 ## Keyboard
@@ -114,7 +118,7 @@ packaging/flatpak/dev.sh meson setup build-flatpak -Dwerror=true    # first time
 packaging/flatpak/dev.sh meson compile -C build-flatpak -j4
 packaging/flatpak/dev.sh meson test -C build-flatpak --no-rebuild --suite ui --suite ui-gl
 build-flatpak/src/ui/obsunix-studio-demo --list
-build-flatpak/src/ui/obsunix-studio-demo --dump DIR [--scale 1.5] [--size 1080x660] [--only live]
+build-flatpak/src/ui/obsunix-studio-demo --dump DIR [--scale 1.5] [--size 940x660] [--only live]
 build-flatpak/src/ui/obsunix-studio-demo --window                   # interactive, fake core
 ```
 
@@ -129,7 +133,7 @@ Automated, against the real core with fake adapters: view model, controller, lay
 (pointer and keyboard, one `SetLayer` per pump), two prepared scenes switched during a recording, three
 destinations through add, edit, remove, enable, canvas, reconnecting, failure, start and stop, keys absent
 from the draw list, layout invariants and CPU rendering. Demo scenarios render to PNG and were inspected at
-1280×800 and 1080×660; the GLES renderer is compared with the CPU renderer offscreen.
+1280×800 and 940×660; the GLES renderer is compared with the CPU renderer offscreen.
 
 **Not verified, needs a person at a running session:** pointer and keyboard input on the real window, the
 feel of dragging and resizing, cursor shapes, clipboard paste, key repeat, real fractional-scale outputs,

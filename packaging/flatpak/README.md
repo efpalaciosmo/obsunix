@@ -51,8 +51,9 @@ flatpak run org.obsunix.OBSUnix --backends | --encode-check | --self-check
 | `--device=dri` | EGL/GLES rendering. |
 | `--share=network` | RTMP(S) to the live destinations. |
 | `--filesystem=xdg-run/pipewire-0` | Microphone: P2 reads audio sources from PipeWire (one client library for screen, camera and audio). It is as broad as the PulseAudio socket; there is no microphone portal to narrow it, so the PulseAudio socket is not granted as well. The camera needs no permission: it goes through the Camera portal, which asks the user the first time. |
+| `--filesystem=xdg-videos` | Recordings go to the Videos folder by default. Any other folder is chosen through the file portal. |
 
-Absent on purpose: host or home filesystem (only the PipeWire socket), the PulseAudio socket, `/dev/video*`, X11, session or system bus access, `--talk-name`. Screen and window capture, the camera, and file selection go through portals, which need no permission. `tests/packaging/check.sh` fails if a broader permission appears.
+Absent on purpose: host or home filesystem (only the PipeWire socket and the Videos folder), the PulseAudio socket, `/dev/video*`, X11, session or system bus access, `--talk-name`. Screen and window capture, the camera, and file selection go through portals, which need no permission. `tests/packaging/check.sh` fails if a broader permission appears.
 
 ## Decisions that are not mine to make
 

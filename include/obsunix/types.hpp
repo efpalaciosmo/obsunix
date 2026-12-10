@@ -43,6 +43,48 @@ constexpr CanvasSize canvas_size(CanvasId canvas) noexcept {
   return canvas == CanvasId::Horizontal ? CanvasSize{1280, 720} : CanvasSize{720, 1280};
 }
 
+// ------------------------------------------------------------- video ----
+
+// The size of the horizontal canvas; the vertical one is the same on its side.
+enum class Resolution : std::uint8_t { P480, P720, P1080 };
+
+inline constexpr std::array<Resolution, 3> kResolutions{
+    Resolution::P1080, Resolution::P720, Resolution::P480};
+inline constexpr std::array<std::uint32_t, 3> kFrameRates{24, 30, 60};
+// Video bitrates offered to the user, in kbit/s. 0 picks one for the picture.
+inline constexpr std::array<std::uint32_t, 5> kBitratesKbps{0, 2500, 4500, 6000, 9000};
+
+// How both canvases are encoded, for recording and broadcasting alike.
+struct VideoSettings {
+  static constexpr std::uint32_t kMinBitrateKbps = 500;
+  static constexpr std::uint32_t kMaxBitrateKbps = 50000;
+
+  Resolution resolution = Resolution::P720;
+  std::uint32_t fps = 30;           // one of kFrameRates
+  std::uint32_t bitrate_kbps = 0;   // 0: automatic
+
+  bool operator==(const VideoSettings&) const = default;
+};
+
+constexpr CanvasSize canvas_size(CanvasId canvas, Resolution resolution) noexcept {
+  const CanvasSize wide = resolution == Resolution::P1080   ? CanvasSize{1920, 1080}
+                          : resolution == Resolution::P480 ? CanvasSize{854, 480}
+                                                           : CanvasSize{1280, 720};
+  return canvas == CanvasId::Horizontal ? wide : CanvasSize{wide.height, wide.width};
+}
+
+// The bitrate one canvas is encoded at.
+constexpr std::uint32_t video_bitrate_kbps(const VideoSettings& video) noexcept {
+  if (video.bitrate_kbps != 0) return video.bitrate_kbps;
+  const bool fast = video.fps > 30;
+  switch (video.resolution) {
+    case Resolution::P1080: return fast ? 6000 : 4500;
+    case Resolution::P720: return fast ? 4500 : 3000;
+    case Resolution::P480: return fast ? 2000 : 1500;
+  }
+  return 3000;
+}
+
 // What the user is sharing. Only meaningful for the screen slot.
 enum class ShareKind : std::uint8_t { Unknown, Display, Window };
 
@@ -108,6 +150,7 @@ std::string_view to_string(SourceSlot) noexcept;
 std::string_view to_string(CanvasId) noexcept;
 std::string_view to_string(ShareKind) noexcept;
 std::string_view to_string(Layout) noexcept;
+std::string_view to_string(Resolution) noexcept;  // "1080p", "720p", "480p"
 std::string_view to_string(ErrorKind) noexcept;
 
 }  // namespace obsunix

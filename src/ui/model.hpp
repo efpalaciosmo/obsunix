@@ -50,6 +50,12 @@ enum class Action : std::uint8_t {
   ToggleRecording,
   ChooseRecordingFolder,
   OpenFolder,
+  // video settings
+  OpenVideo,
+  VideoResolution,  // arg: Resolution
+  VideoFrameRate,   // arg: frames per second
+  VideoBitrate,     // arg: kbit/s, 0 for automatic
+  CloseVideo,
   // destinations and the broadcast
   ToggleDestination,   // arg: DestinationId
   RetryDestination,    // arg: DestinationId
@@ -66,6 +72,7 @@ enum class Action : std::uint8_t {
   FieldEndpoint,
   FieldKey,
   DestinationCanvas,  // arg: CanvasId
+  DestinationService,  // arg: index into kStreamServices
   SaveDestination,
   DeleteDestination,
   CancelDestination,
@@ -204,6 +211,32 @@ struct FieldView {
   bool enabled = true;
 };
 
+// The format both outputs use: a summary in the window, and the dialog.
+struct VideoView {
+  std::string summary;
+  Button change;
+};
+
+struct VideoDialogView {
+  VideoSettings settings;
+  bool locked = false;  // an output is busy: shown, not changeable
+  std::string hint;
+  Button done;
+};
+
+// Services offered in the destination editor; picking one fills the server URL.
+// The first is "any other server".
+struct StreamService {
+  const char* name;
+  const char* endpoint;
+};
+inline constexpr std::array<StreamService, 4> kStreamServices{{
+    {"Custom", ""},
+    {"YouTube", "rtmps://a.rtmps.youtube.com:443/live2"},
+    {"Twitch", "rtmp://ingest.global-contribute.live-video.net/app"},
+    {"Facebook", "rtmps://rtmp-api.facebook.com:443/rtmp/"},
+}};
+
 struct OutputView {
   std::string title;
   Badge status;
@@ -256,6 +289,8 @@ struct EditorView {
   FieldView endpoint;
   FieldView key;
   CanvasId canvas = CanvasId::Horizontal;
+  std::array<std::string, 2> canvas_sizes;  // e.g. "1280\u00d7720"
+  std::size_t service = 0;                  // index into kStreamServices
   std::string hint;
   Button save;
   Button cancel;
@@ -297,6 +332,7 @@ struct StudioView {
   SourceRow camera;
   MicView mic;
   FieldView location;
+  VideoView video;
   OutputView recording;
   BroadcastView broadcast;
   Badge session;               // overall status in the bottom bar
@@ -306,9 +342,10 @@ struct StudioView {
   std::optional<MenuView> menu;
   std::optional<PromptView> prompt;
   std::optional<EditorView> editor;
+  std::optional<VideoDialogView> video_dialog;
   std::optional<DialogView> dialog;
 
-  bool modal() const { return menu || prompt || editor || dialog; }
+  bool modal() const { return menu || prompt || editor || video_dialog || dialog; }
 };
 
 // ---- UI-local state the view depends on ------------------------------------
@@ -375,6 +412,9 @@ struct LocalUi {
   std::optional<float> gain_drag;
   std::optional<SourceSlot> menu;
   std::array<std::vector<SourceDescriptor>, 3> devices;
+  bool video_dialog = false;
+  bool typed_location = true;  // false: the recording folder is only chosen
+  bool keys_saved = false;     // the host keeps stream keys between runs
   bool close_dialog = false;
   bool closing = false;  // outputs are being stopped so the app can exit
   std::optional<Notice> notice;

@@ -226,3 +226,55 @@ OBSUNIX_TEST(scenes_switch_on_air_and_one_cut_destination_reconnects_alone) {
   CHECK(std::all_of(vertical.pictures.begin(), vertical.pictures.end(),
                     [](const auto& p) { return is_green(p); }));
 }
+
+OBSUNIX_TEST(chosen_resolution_and_frame_rate_reach_the_recording_and_the_stream) {
+  Folder folder;
+  REQUIRE(!folder.path.empty());
+  RtmpTestServer server;
+  REQUIRE(server.ok());
+
+  CompositionOptions options;
+  if (const char* encoder = std::getenv("OBSUNIX_TEST_VIDEO_ENCODER")) {
+    options.media_config.video_encoder = encoder;
+  }
+  options.make_recording = [](PacketDistributor& d) { return recording::make_recording(d); };
+  options.make_streaming = [](PacketDistributor& d) {
+    return streaming::make_rtmp_streaming(d, streaming::RtmpOptions{});
+  };
+  App app(std::move(options));
+  auto& screen = app.open_screen();
+  screen.send_color(kScreenColor);
+
+  app.client->issue(SetVideoSettings{VideoSettings{Resolution::P480, 60, 2500}});
+  app.client->issue(SetRecordingLocation{folder.path});
+  app.client->issue(StartRecording{});
+  app.client->issue(AddDestination{
+      "local", "rtmp://127.0.0.1:" + std::to_string(server.port()) + "/live", "synthetic-key",
+      CanvasId::Horizontal});
+  app.client->issue(StartBroadcast{});
+  REQUIRE(pump_until(app, [&] {
+    return app.state().recording.phase == RecordingPhase::Recording &&
+           app.state().destinations.at(0).phase == StreamPhase::Live;
+  }));
+  run_for(app, 2s);
+  app.client->issue(StopRecording{});
+  app.client->issue(StopBroadcast{});
+  REQUIRE(pump_until(app, [&] {
+    return app.state().recording.phase == RecordingPhase::Saved && app.state().outputs_idle();
+  }));
+
+  const auto file = probe_file(*app.state().recording.saved_path);
+  REQUIRE(file.opened);
+  CHECK_EQ(file.width, 854);
+  CHECK_EQ(file.height, 480);
+  REQUIRE(file.frames.size() >= 60);
+  const double rate = static_cast<double>(file.frames.size() - 1) /
+                      (file.frames.back().pts_s - file.frames.front().pts_s);
+  CHECK(rate > 55 && rate < 65);
+  CHECK(is_blue(file.frames.back()));
+
+  const auto stream = decode_flv(server.flv());
+  REQUIRE(!stream.pictures.empty());
+  CHECK_EQ(stream.pictures.front().width, 854u);
+  CHECK_EQ(stream.pictures.front().height, 480u);
+}

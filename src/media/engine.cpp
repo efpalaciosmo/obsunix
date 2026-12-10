@@ -34,6 +34,11 @@ std::optional<Size> size_of(const std::optional<VideoFrame>& f) {
   return f ? std::optional<Size>{Size{f->width, f->height}} : std::nullopt;
 }
 
+bool valid_video(std::uint32_t width, std::uint32_t height, std::uint32_t fps) {
+  return width >= 16 && height >= 16 && width <= 8192 && height <= 8192 && width % 2 == 0 &&
+         height % 2 == 0 && fps > 0 && fps <= 120;
+}
+
 // A preview the UI has not taken for this long is not being watched.
 constexpr std::uint32_t kUnwatchedAfterSeconds = 2;
 
@@ -279,14 +284,18 @@ struct MediaEngine::Impl {
     }
   }
 
+  // Previews are for the eye: above 30 fps only every other frame is shown, so
+  // a 60 fps setting costs nothing extra until something is encoded.
+  bool preview_due(std::int64_t frame) const { return cfg.fps <= 30 || frame % 2 == 0; }
+
   // Hands the canvas picture to its preview and encoder.
-  void deliver(Canvas& c, MediaTime at, bool first_of_tick) {
+  void deliver(Canvas& c, MediaTime at, bool preview, bool first_preview_of_tick) {
     if (!c.composed) return;
     VideoFrame f = c.result;
     f.pts = origin + at;
-    if (c.preview) {
+    if (c.preview && preview) {
       c.preview->publish(f);
-      if (first_of_tick) {
+      if (first_preview_of_tick) {
         // A drop here means the UI did not take what the previous tick left.
         const bool dropped = c.preview->dropped() != c.seen_drops;
         c.unclaimed_ticks = !dropped ? 0 : std::min(c.unclaimed_ticks + 1, cfg.fps * kUnwatchedAfterSeconds);
@@ -337,9 +346,14 @@ struct MediaEngine::Impl {
         in.screen = frames[0];
         in.camera = frames[1];
       }
-      for (Canvas& c : canvases) compose(c, in);
-      for (bool first = true; rel >= video_pts(next_video); first = false) {
-        for (Canvas& c : canvases) deliver(c, video_pts(next_video), first);
+      const bool shown = due > 1 || preview_due(next_video);
+      for (Canvas& c : canvases) {
+        if (c.video.pipeline || shown) compose(c, in);
+      }
+      for (bool first = true; rel >= video_pts(next_video);) {
+        const bool preview = preview_due(next_video);
+        for (Canvas& c : canvases) deliver(c, video_pts(next_video), preview, first);
+        if (preview) first = false;
         frames_composed.fetch_add(1, std::memory_order_relaxed);
         ++next_video;
       }
@@ -368,9 +382,7 @@ MediaEngine::MediaEngine(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 std::expected<std::unique_ptr<MediaEngine>, Reason> MediaEngine::create(
     const MediaConfig& config, Clock& clock, PreviewMailbox& horizontal, PreviewMailbox* vertical) {
-  if (config.width < 16 || config.height < 16 || config.width > 8192 || config.height > 8192 ||
-      config.width % 2 != 0 || config.height % 2 != 0 || config.fps == 0 || config.fps > 120 ||
-      config.audio_sample_rate == 0 || config.audio_chunk_frames == 0 ||
+  if (!valid_video(config.width, config.height, config.fps) || config.audio_sample_rate == 0 || config.audio_chunk_frames == 0 ||
       config.keyframe_interval_frames == 0) {
     return std::unexpected(Reason{ErrorKind::Rejected, "invalid media configuration"});
   }
@@ -442,6 +454,38 @@ void MediaEngine::stop() {
 }
 
 MediaTime MediaEngine::advance_to(MediaTime now) { return impl_->advance(now); }
+
+std::expected<void, Reason> MediaEngine::set_video(std::uint32_t width, std::uint32_t height,
+                                                   std::uint32_t fps, std::uint32_t bitrate_kbps) {
+  if (!valid_video(width, height, fps) || bitrate_kbps == 0) {
+    return std::unexpected(Reason{ErrorKind::Rejected, "invalid video settings"});
+  }
+  Impl& i = *impl_;
+  std::lock_guard tick(i.tick_mutex);
+  if (i.cfg.width == width && i.cfg.height == height && i.cfg.fps == fps &&
+      i.cfg.video_bitrate_kbps == bitrate_kbps) {
+    return {};
+  }
+  for (auto& c : i.canvases) i.reconcile_video(c, false);
+  i.cfg.width = width;
+  i.cfg.height = height;
+  i.cfg.fps = fps;
+  i.cfg.video_bitrate_kbps = bitrate_kbps;
+  i.cfg.keyframe_interval_frames = 2 * fps;
+  for (auto& c : i.canvases) {
+    const Size size = c.id == CanvasId::Horizontal ? Size{width, height} : Size{height, width};
+    c.compositor = Compositor(size.width, size.height);
+    c.composed = false;
+    c.plan.clear();
+    c.screen.reset();
+    c.camera.reset();
+    c.result = {};
+    c.unclaimed_ticks = 0;
+  }
+  // The frame clock keeps its origin; count it again at the new rate.
+  if (i.started) i.next_video = count_in((i.clock.now() - i.origin).count(), fps) + 1;
+  return {};
+}
 
 void MediaEngine::set_scene(const Scene& scene) {
   std::lock_guard lock(impl_->src_mutex);

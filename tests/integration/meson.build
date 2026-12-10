@@ -9,6 +9,7 @@ integration_tests = executable(
   'test_guards.cpp',
   'test_composition.cpp',
   'test_scene_store.cpp',
+  'test_settings_store.cpp',
   include_directories: integration_inc,
   dependencies: [obsunix_app_dep, obsunix_fixtures_dep, obsunix_test_main_dep],
 )
@@ -30,4 +31,20 @@ if is_variable('obsunix_recording_dep') and is_variable('obsunix_streaming_dep')
                    dependency('gstreamer-video-1.0')],
   )
   test('concurrent outputs', output_tests, suite: 'integration', timeout: 120)
+endif
+
+# The libsecret key store against libsecret's own file backend, in the build
+# directory: the user's keyring is never touched.
+if secret_dep.found()
+  secret_tests = executable(
+    'obsunix-secret-tests',
+    'test_secret_keys.cpp',
+    dependencies: [obsunix_app_dep, obsunix_fixtures_dep, obsunix_test_main_dep],
+  )
+  secret_env = environment()
+  secret_env.set('SECRET_BACKEND', 'file')
+  secret_env.set('SECRET_FILE_TEST_PATH', meson.current_build_dir() / 'test.keyring')
+  secret_env.set('SECRET_FILE_TEST_PASSWORD', 'not-a-secret')
+  secret_env.set('XDG_DATA_HOME', meson.current_build_dir() / 'secret-data')
+  test('secret keys', secret_tests, env: secret_env, suite: 'integration', timeout: 30)
 endif

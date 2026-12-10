@@ -1,4 +1,4 @@
-// Scenes and streaming destinations (obsunix-contract/2).
+// Scenes, streaming destinations and video settings.
 
 #include <map>
 #include <string>
@@ -183,4 +183,41 @@ OBSUNIX_TEST(a_destination_that_cannot_start_does_not_hold_back_the_rest) {
   CHECK_EQ(studio.streaming.started.size(), 1u);
   CHECK_EQ(studio.destination(1).phase, StreamPhase::Failed);
   CHECK(studio.state().broadcasting);
+}
+
+OBSUNIX_TEST(video_settings_change_only_while_no_output_is_busy) {
+  Studio studio;
+  const VideoSettings fast{Resolution::P1080, 60, 0};
+  CHECK_EQ(video_bitrate_kbps(studio.state().video), 3000u);  // 720p30, the default
+  studio.client.issue(SetVideoSettings{fast});
+  CHECK_EQ(studio.state().video, fast);
+  CHECK_EQ(video_bitrate_kbps(studio.state().video), 6000u);
+
+  studio.client.issue(SetVideoSettings{VideoSettings{Resolution::P720, 50, 0}});  // not offered
+  studio.client.issue(SetVideoSettings{VideoSettings{Resolution::P720, 30, 100}});  // too low
+  CHECK_EQ(studio.state().video, fast);
+
+  studio.add("one");
+  studio.client.issue(StartBroadcast{});
+  studio.client.issue(SetVideoSettings{VideoSettings{}});
+  CHECK_EQ(studio.state().video, fast);
+  studio.client.issue(StopBroadcast{});
+  studio.streaming.sink->stopped(studio.streaming.started.back().session);
+  studio.core.pump();
+  studio.client.issue(SetVideoSettings{VideoSettings{}});
+  CHECK_EQ(studio.state().video, VideoSettings{});
+  CHECK_EQ(studio.state(), studio.core.snapshot());
+}
+
+OBSUNIX_TEST(a_saved_key_is_restored_without_replacing_a_typed_one) {
+  Studio studio;
+  studio.client.issue(AddDestination{"saved", "rtmp://127.0.0.1/live", "", CanvasId::Horizontal});
+  const auto id = studio.destination(0).id;
+  CHECK(!studio.destination(0).destination.key_set);
+  studio.client.issue(RestoreStreamKey{id, "from-the-store"});
+  CHECK(studio.destination(0).destination.key_set);
+  CHECK_EQ(studio.core.stream_key(id), "from-the-store");
+  studio.client.issue(RestoreStreamKey{id, "too-late"});
+  CHECK_EQ(studio.core.stream_key(id), "from-the-store");
+  CHECK_EQ(studio.state(), studio.core.snapshot());
 }

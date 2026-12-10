@@ -1,5 +1,6 @@
 #include "composition.hpp"
 
+#include <atomic>
 #include <mutex>
 
 #ifdef OBSUNIX_APP_HAVE_DEVICES
@@ -17,6 +18,24 @@
 #endif
 
 namespace obsunix::app {
+namespace {
+
+// Offers the compositor the frame rate the video settings can use.
+class CaptureRate final : public StateObserver {
+ public:
+  void on_snapshot(const Snapshot& snapshot) override { set(snapshot.video); }
+  void on_update(const Update& update) override {
+    if (const auto* video = std::get_if<VideoChanged>(&update.event)) set(video->settings);
+  }
+  const std::shared_ptr<std::atomic<std::uint32_t>>& value() const { return value_; }
+
+ private:
+  void set(const VideoSettings& video) { value_->store(video.fps > 30 ? 60 : 30); }
+  std::shared_ptr<std::atomic<std::uint32_t>> value_ =
+      std::make_shared<std::atomic<std::uint32_t>>(30);
+};
+
+}  // namespace
 
 struct Composition::Impl {
   CompositionOptions options;
@@ -32,6 +51,7 @@ struct Composition::Impl {
 #endif
   std::unique_ptr<SourceFeed> feed;
   std::unique_ptr<SceneStore> scene_store;
+  CaptureRate capture_rate;
 
   std::unique_ptr<CaptureAdapter> screen;
   std::unique_ptr<CaptureAdapter> camera;
@@ -42,7 +62,8 @@ struct Composition::Impl {
   std::unique_ptr<GuardedRecording> guarded_recording;
   std::unique_ptr<GuardedStreaming> guarded_streaming;
 
-  std::unique_ptr<Core> core;  // last member: destroyed first, adapters still alive
+  std::unique_ptr<Core> core;  // destroyed before the adapters it uses
+  std::unique_ptr<SettingsStore> settings_store;  // and after the store following it
   SubscriptionId binder_subscription;
   SubscriptionId feed_subscription;
 
@@ -115,7 +136,8 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
     deps.sink = m.feed.get();
     m.screen = screencast::make_screencast_adapter(std::move(deps));
   } else {
-    m.screen = screencast::make_desktop_screencast_adapter(m.feed.get(), *m.clock);
+    m.screen = screencast::make_desktop_screencast_adapter(m.feed.get(), *m.clock,
+                                                           m.capture_rate.value());
   }
 
   auto stub = [&](const char* what) -> std::unique_ptr<CaptureAdapter> {
@@ -196,6 +218,15 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
   }
 #endif
   m.feed_subscription = m.core->subscribe(*m.feed);
+  m.core->subscribe(m.capture_rate);  // lives as long as the core
+  if (!o.settings_file.empty()) {
+    // After the engine's binder, which applies the restored video settings.
+    m.settings_store = std::make_unique<SettingsStore>(*m.core, o.settings_file, o.keys);
+    m.settings_store->restore(o.recording_folder);
+  } else if (!o.recording_folder.empty()) {
+    m.core->submit(SetRecordingLocation{o.recording_folder});
+    m.core->pump();
+  }
 
   // ---- what is wired, for --backends ------------------------------------------
   if (!o.desktop_backends) {
@@ -240,6 +271,7 @@ Composition::~Composition() {
   // Order matters (see Core::shutdown): sessions are closed while the adapters
   // exist, so nothing reports to a destroyed core; the engine is quiet before
   // the outputs' sinks go away.
+  m.settings_store.reset();  // before shutdown: what it saved is what the user left
   m.core->unsubscribe(m.feed_subscription);
 #ifdef OBSUNIX_APP_HAVE_MEDIA
   if (m.engine) {

@@ -38,6 +38,15 @@ std::string_view to_string(Layout layout) noexcept {
   return "?";
 }
 
+std::string_view to_string(Resolution resolution) noexcept {
+  switch (resolution) {
+    case Resolution::P480: return "480p";
+    case Resolution::P720: return "720p";
+    case Resolution::P1080: return "1080p";
+  }
+  return "?";
+}
+
 std::string_view to_string(ErrorKind kind) noexcept {
   switch (kind) {
     case ErrorKind::Cancelled: return "cancelled";
@@ -75,6 +84,8 @@ std::string_view command_name(const Command& command) noexcept {
     std::string_view operator()(const SetDestinationEnabled&) const { return "SetDestinationEnabled"; }
     std::string_view operator()(const StartBroadcast&) const { return "StartBroadcast"; }
     std::string_view operator()(const StopBroadcast&) const { return "StopBroadcast"; }
+    std::string_view operator()(const SetVideoSettings&) const { return "SetVideoSettings"; }
+    std::string_view operator()(const RestoreStreamKey&) const { return "RestoreStreamKey"; }
   };
   return std::visit(Namer{}, command);
 }

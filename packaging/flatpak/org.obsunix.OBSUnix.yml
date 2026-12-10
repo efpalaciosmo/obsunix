@@ -21,11 +21,14 @@ finish-args:
   # Display. The window is a native Wayland client with an EGL/GLES surface.
   - --socket=wayland
   - --device=dri
-  # RTMP(S) to the one live destination.
+  # RTMP(S) to the live destinations.
   - --share=network
   # Microphone: P2 reads audio sources from PipeWire, so the sandbox gets its
-  # socket (and nothing else of the host's filesystem).
+  # socket.
   - --filesystem=xdg-run/pipewire-0
+  # Recordings go to the Videos folder by default; any other folder is chosen
+  # through the file portal.
+  - --filesystem=xdg-videos
   # Screen and window capture, the camera, and file selection go through desktop
   # portals, which need no permission here. Deliberately absent: x11, host and
   # home filesystem access, session-bus access beyond portals, the pulseaudio

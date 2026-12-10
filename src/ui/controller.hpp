@@ -55,6 +55,10 @@ struct StudioHooks {
   // the desktop integration (portal OpenURI in a sandbox) belongs to the host.
   std::function<void(const std::filesystem::path& folder)> open_folder;
   std::function<void()> choose_recording_folder;
+  // false: the recording folder is chosen, not typed (a sandboxed build).
+  bool typed_location = true;
+  // The host keeps stream keys between runs; the editor says so.
+  bool keys_saved = false;
 };
 
 class StudioController final : public StateObserver {

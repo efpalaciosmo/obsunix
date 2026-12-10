@@ -3,6 +3,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef OBSUNIX_APP_HAVE_GLIB
+#include <glib.h>
+#endif
+
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -69,6 +73,19 @@ void open_folder(const std::filesystem::path& folder) {
     ::_exit(0);
   }
   ::waitpid(child, nullptr, 0);
+}
+
+// The user's Videos folder, if there is one this process can write to.
+std::filesystem::path videos_folder() {
+#ifdef OBSUNIX_APP_HAVE_GLIB
+  const char* videos = g_get_user_special_dir(G_USER_DIRECTORY_VIDEOS);
+  const char* home = g_get_home_dir();
+  // An unset folder is reported as the home directory: not a place to default to.
+  if (videos && home && std::strcmp(videos, home) != 0 && ::access(videos, W_OK) == 0) {
+    return videos;
+  }
+#endif
+  return {};
 }
 
 int run_self_check(std::ostream& out, std::ostream& err) {
@@ -322,6 +339,10 @@ int run_studio_window(std::ostream& err) {
   }
   auto options = studio_options();
   options.scene_file = default_scene_file();  // only the window touches saved scenes
+  options.settings_file = default_settings_file();
+  options.keys = make_secret_key_store();
+  options.recording_folder = videos_folder();
+  const bool has_keys = static_cast<bool>(options.keys);
   auto app = Composition::create(std::move(options));
   app->set_fault_observer([&err](const Reason& reason) {
     err << "obsunix: encoding stopped: " << reason.message << '\n';
@@ -329,6 +350,10 @@ int run_studio_window(std::ostream& err) {
 
   ui::StudioConfig config;
   config.hooks.open_folder = open_folder;
+  // The sandbox sees only the Videos folder and what the portal grants, so a
+  // typed path could land in a temporary filesystem and be lost.
+  config.hooks.typed_location = ::access("/.flatpak-info", F_OK) != 0;
+  config.hooks.keys_saved = has_keys;
   config.mic_level = [&app] { return app->mic_level(); };
   config.vertical_preview = &app->vertical_preview();
   const auto exit = ui::run_studio(app->core(), app->clock(), app->preview(), config);

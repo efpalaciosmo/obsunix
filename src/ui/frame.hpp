@@ -15,7 +15,8 @@ namespace obsunix::ui {
 
 // Smallest window the layout is designed for. The shell announces it as the
 // toplevel minimum size.
-inline constexpr Size kMinWindow{1080, 660};
+// Fits half of a 1920-wide output in a tiling compositor.
+inline constexpr Size kMinWindow{940, 660};
 
 struct FrameInputs {
   const StudioView& view;

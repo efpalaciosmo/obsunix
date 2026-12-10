@@ -22,6 +22,9 @@ constexpr float kLayersH = 238;
 constexpr float kSceneRowH = 30;
 constexpr float kDestinationRowH = 52;
 constexpr float kPagerH = 24;
+constexpr float kVideoH = 62;
+// Below this a source column cannot hold two worded buttons.
+constexpr float kNarrowColumn = 160;
 constexpr float kFont = 13;
 constexpr float kSmall = 12;
 constexpr float kLine = 16;  // of a kSmall paragraph
@@ -65,9 +68,12 @@ class Builder {
     preview_card({center_x, preview_y, center_w, preview_h});
     sources_card({center_x, preview_y + preview_h + kGap, center_w, kSourcesH});
 
-    // Right column: recording, then the broadcast.
-    const float rec_h = recording_card({right_x, kMargin, right_w, content_h});
-    broadcast_card({right_x, kMargin + rec_h + kGap, right_w, content_h - rec_h - kGap});
+    // Right column: video format, recording, then the broadcast.
+    video_card({right_x, kMargin, right_w, kVideoH});
+    const float rec_y = kMargin + kVideoH + kGap;
+    const float rec_h = recording_card({right_x, rec_y, right_w, content_h - kVideoH - kGap});
+    broadcast_card({right_x, rec_y + rec_h + kGap, right_w,
+                    content_h - kVideoH - rec_h - 2 * kGap});
 
     status_bar({0, H - kStatusH, W, kStatusH});
 
@@ -78,6 +84,8 @@ class Builder {
       editor(W, H);
     } else if (v_.prompt) {
       prompt(W, H);
+    } else if (v_.video_dialog) {
+      video_dialog(W, H);
     } else if (v_.menu) {
       menu();
     }
@@ -221,7 +229,7 @@ class Builder {
     const Color bg = selected ? kAccent : (hovered(id) ? kRaisedHover : kRaised.with_alpha(0));
     fill(r, bg, 8);
     if (pending) stroke(r, kAccent, 1.5f, 8);
-    text(label + (pending ? "\xE2\x80\xA6" : ""), {r.x + 6, r.y, r.w - 12, r.h},
+    text(label + (pending ? "\xE2\x80\xA6" : ""), {r.x + 2, r.y, r.w - 4, r.h},
          selected ? kOnAccent : kText, kFont, true, TextAlign::Center);
     if (focused(id)) focus_ring(r, 8);
     add_hit(id, r);
@@ -488,13 +496,19 @@ class Builder {
 
     Button choose = s.choose;
     if (choose.label.rfind("Share", 0) == 0) choose.label = "Share\xE2\x80\xA6";
-    const float choose_w = std::floor((r.w - 6) * 0.55f);
+    Button remove = s.remove;
+    const bool narrow = r.w < kNarrowColumn;
+    if (narrow) {
+      remove.label = "\xC3\x97";
+      if (choose.label.rfind("Replace", 0) == 0) choose.label = "Change";
+    }
+    const float choose_w = narrow ? r.w - 34 : std::floor((r.w - 6) * 0.55f);
     const auto cid = control(Action::ChooseSource, s.slot);
     const Rect crect{r.x, r.y + 98, choose_w, 28};
     button(cid, crect, choose);
     rects_.push_back({cid, crect});
     button(control(Action::RemoveSource, s.slot), {r.x + choose_w + 6, r.y + 98, r.w - choose_w - 6, 28},
-           s.remove);
+           remove);
   }
 
   void sources_card(Rect r) {
@@ -541,6 +555,58 @@ class Builder {
     text(m.gain_text, {slider.right() + 8, r.y + 2, val_w, 28}, m.gain_pending ? kAccentText : kText,
          kFont, true, TextAlign::Right);
     button(control(Action::ToggleMute), {r.right() - mute_w, r.y + 2, mute_w, 28}, m.mute);
+  }
+
+  void video_card(Rect r) {
+    card(r, "");
+    const float x = r.x + kPad;
+    const float w = r.w - 2 * kPad;
+    text("Video", {x, r.y + 10, 100, 22}, kText, 15, true);
+    text(v_.video.summary, {x, r.y + 36, w, 18}, kTextDim, kSmall);
+    button(control(Action::OpenVideo), {x + w - 92, r.y + 7, 92, 26}, v_.video.change);
+  }
+
+  void video_dialog(float W, float H) {
+    const auto& d = *v_.video_dialog;
+    const Rect r = modal_panel(W, H, 480, 340);
+    const float x = r.x + 20;
+    const float w = r.w - 40;
+    text("Video settings", {x, r.y + 18, w, 26}, kText, 17, true);
+
+    float y = r.y + 54;
+    const auto row = [&](const char* title, std::size_t count, auto&& each) {
+      text(title, {x, y, w, 16}, kTextDim, kSmall);
+      fill({x, y + 18, w, 34}, kWindow, 8);
+      const float step = (w - 6) / static_cast<float>(count);
+      for (std::size_t i = 0; i < count; ++i) {
+        each(i, Rect{x + 3 + step * static_cast<float>(i), y + 21, step, 28});
+      }
+      y += 62;
+    };
+    const auto choice = [&](ControlId id, Rect box, const std::string& label, bool selected) {
+      segment(id, box, label, selected);
+      if (d.locked) frame_.hits.pop_back();  // shown, but nothing to press
+    };
+    row("Resolution", kResolutions.size(), [&](std::size_t i, Rect box) {
+      const Resolution value = kResolutions[i];
+      choice(control(Action::VideoResolution, static_cast<std::int64_t>(value)), box,
+             std::string(to_string(value)), d.settings.resolution == value);
+    });
+    row("Frames per second", kFrameRates.size(), [&](std::size_t i, Rect box) {
+      const auto fps = kFrameRates[i];
+      choice(control(Action::VideoFrameRate, fps), box, std::to_string(fps),
+             d.settings.fps == fps);
+    });
+    row("Video bitrate (Mbps)", kBitratesKbps.size(), [&](std::size_t i, Rect box) {
+      const auto kbps = kBitratesKbps[i];
+      std::string label = kbps == 0 ? "Auto" : std::to_string(kbps / 1000);
+      if (kbps % 1000 != 0) label += "." + std::to_string(kbps % 1000 / 100);
+      choice(control(Action::VideoBitrate, kbps), box, label, d.settings.bitrate_kbps == kbps);
+    });
+    paragraph(d.hint, {x, y, w, 2 * kLine + 2}, d.locked ? kWarn : kTextDim, kSmall, 2);
+
+    button(control(Action::CloseVideo), {r.right() - 20 - 100, r.bottom() - 18 - 34, 100, 34},
+           d.done, Style::Primary);
   }
 
   // Returns the height used, which depends on what there is to say.
@@ -762,26 +828,31 @@ class Builder {
 
   void editor(float W, float H) {
     const auto& e = *v_.editor;
-    const Rect r = modal_panel(W, H, 480, 414);
+    const Rect r = modal_panel(W, H, 480, 462);
     const float x = r.x + 20;
     const float w = r.w - 40;
     text(e.title, {x, r.y + 18, w, 26}, kText, 17, true);
-    field(control(Action::FieldDestinationName), {x, r.y + 52, w, 52}, e.name);
-    field(control(Action::FieldEndpoint), {x, r.y + 112, w, 52}, e.endpoint);
-    field(control(Action::FieldKey), {x, r.y + 172, w, 52}, e.key);
+    fill({x, r.y + 52, w, 34}, kWindow, 8);
+    const float each = (w - 6) / static_cast<float>(kStreamServices.size());
+    for (std::size_t i = 0; i < kStreamServices.size(); ++i) {
+      segment(control(Action::DestinationService, static_cast<std::int64_t>(i)),
+              {x + 3 + each * static_cast<float>(i), r.y + 55, each, 28}, kStreamServices[i].name,
+              e.service == i);
+    }
+    field(control(Action::FieldDestinationName), {x, r.y + 98, w, 52}, e.name);
+    field(control(Action::FieldEndpoint), {x, r.y + 158, w, 52}, e.endpoint);
+    field(control(Action::FieldKey), {x, r.y + 218, w, 52}, e.key);
 
-    text("Canvas", {x, r.y + 232, w, 16}, kTextDim, kSmall);
-    fill({x, r.y + 250, w, 34}, kWindow, 8);
+    text("Canvas", {x, r.y + 278, w, 16}, kTextDim, kSmall);
+    fill({x, r.y + 296, w, 34}, kWindow, 8);
     const float half = (w - 6) / 2;
     for (std::size_t i = 0; i < kAllCanvases.size(); ++i) {
       const CanvasId c = kAllCanvases[i];
-      const auto size = canvas_size(c);
       segment(control(Action::DestinationCanvas, c),
-              {x + 3 + half * static_cast<float>(i), r.y + 253, half, 28},
-              canvas_label(c) + " " + std::to_string(size.width) + "\xC3\x97" + std::to_string(size.height),
-              e.canvas == c);
+              {x + 3 + half * static_cast<float>(i), r.y + 299, half, 28},
+              canvas_label(c) + " " + e.canvas_sizes[canvas_index(c)], e.canvas == c);
     }
-    paragraph(e.hint, {x, r.y + 296, w, 2 * kLine}, kTextDim, kSmall, 2);
+    paragraph(e.hint, {x, r.y + 342, w, 2 * kLine}, kTextDim, kSmall, 2);
 
     const float by = r.bottom() - 18 - 34;
     button(control(Action::SaveDestination), {r.right() - 20 - 100, by, 100, 34}, e.save, Style::Primary);
