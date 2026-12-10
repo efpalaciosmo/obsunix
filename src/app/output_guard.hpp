@@ -19,6 +19,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -65,6 +66,7 @@ class GuardedStreaming final : public StreamingAdapter, private StreamEvents {
 
  private:
   void live(SessionId session) override;
+  void reconnecting(SessionId session, Reason reason) override;
   void stopped(SessionId session) override;
   void failed(SessionId session, Reason reason) override;
 
@@ -72,7 +74,7 @@ class GuardedStreaming final : public StreamingAdapter, private StreamEvents {
   EncoderCheck check_;
   std::mutex mu_;
   StreamEvents* events_ = nullptr;
-  SessionId active_;
+  std::set<SessionId> active_;  // one per streaming destination
 };
 
 }  // namespace obsunix::app

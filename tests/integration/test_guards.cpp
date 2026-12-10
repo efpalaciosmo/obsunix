@@ -117,6 +117,19 @@ OBSUNIX_TEST(guard_fault_fails_recording_and_stream_independently_of_each_other)
   CHECK(rig.client.state().stream.reason->message.find("super-secret-key") == std::string::npos);
 }
 
+OBSUNIX_TEST(guard_encoder_fault_reaches_every_stream_destination) {
+  GuardRig rig;
+  rig.client.issue(AddDestination{"a", "rtmp://localhost/live", "key-a", CanvasId::Horizontal});
+  rig.client.issue(AddDestination{"b", "rtmp://localhost/live", "key-b", CanvasId::Vertical});
+  rig.client.issue(StartBroadcast{});
+  REQUIRE_EQ(rig.fakes.streaming.starts.size(), 2u);
+
+  rig.streaming.fault({ErrorKind::OutputFailed, "the encoder stopped"});
+  rig.client.pump();
+  for (const auto& d : rig.client.state().destinations) CHECK_EQ(d.phase, StreamPhase::Failed);
+  CHECK_EQ(rig.fakes.streaming.stops.size(), 2u);
+}
+
 OBSUNIX_TEST(guard_a_fault_with_nothing_active_does_nothing) {
   GuardRig rig;
   rig.recording.fault({ErrorKind::OutputFailed, "x"});

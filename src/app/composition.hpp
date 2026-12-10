@@ -12,6 +12,7 @@
 // Threading: the caller pumps the core (run_studio() does it on its thread).
 // Everything else runs on the adapters' and the engine's own threads.
 
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -45,6 +46,9 @@ struct CompositionOptions {
   // Run the media engine (only when it is built into this binary).
   bool media = true;
   media::MediaConfig media_config;
+
+  // Where scenes are loaded from and saved to. Empty: they are not persisted.
+  std::filesystem::path scene_file;
 
   // The media clock. Null: a SteadyClock owned by the composition.
   Clock* clock = nullptr;

@@ -60,7 +60,7 @@ void GuardedStreaming::start(const StreamRequest& request, StreamEvents& events)
   {
     std::lock_guard lock(mu_);
     events_ = &events;
-    active_ = request.session;
+    active_.insert(request.session);
   }
   inner_.start(request, *this);
 }
@@ -68,33 +68,33 @@ void GuardedStreaming::start(const StreamRequest& request, StreamEvents& events)
 void GuardedStreaming::stop(SessionId session) { inner_.stop(session); }
 
 void GuardedStreaming::fault(const Reason& reason) {
-  SessionId session;
+  std::set<SessionId> sessions;
   {
     std::lock_guard lock(mu_);
-    if (!active_) return;
-    session = std::exchange(active_, {});
-    events_->failed(session, reason);
+    sessions = std::exchange(active_, {});
+    for (const auto session : sessions) events_->failed(session, reason);
   }
-  inner_.stop(session);
+  for (const auto session : sessions) inner_.stop(session);
 }
 
 void GuardedStreaming::live(SessionId session) {
   std::lock_guard lock(mu_);
-  if (session == active_) events_->live(session);
+  if (active_.contains(session)) events_->live(session);
+}
+
+void GuardedStreaming::reconnecting(SessionId session, Reason reason) {
+  std::lock_guard lock(mu_);
+  if (active_.contains(session)) events_->reconnecting(session, std::move(reason));
 }
 
 void GuardedStreaming::stopped(SessionId session) {
   std::lock_guard lock(mu_);
-  if (session != active_) return;
-  active_ = {};
-  events_->stopped(session);
+  if (active_.erase(session)) events_->stopped(session);
 }
 
 void GuardedStreaming::failed(SessionId session, Reason reason) {
   std::lock_guard lock(mu_);
-  if (session != active_) return;
-  active_ = {};
-  events_->failed(session, std::move(reason));
+  if (active_.erase(session)) events_->failed(session, std::move(reason));
 }
 
 }  // namespace obsunix::app

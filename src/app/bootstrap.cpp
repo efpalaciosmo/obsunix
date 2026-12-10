@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "composition.hpp"
+#include "scene_store.hpp"
 #ifdef OBSUNIX_APP_HAVE_DEVICES
 #include "obsunix/devices/devices.hpp"
 #endif
@@ -319,7 +320,9 @@ int run_studio_window(std::ostream& err) {
            "missing). Run `obsunix --backends` to see what is built.\n";
     return 1;
   }
-  auto app = Composition::create(studio_options());
+  auto options = studio_options();
+  options.scene_file = default_scene_file();  // only the window touches saved scenes
+  auto app = Composition::create(std::move(options));
   app->set_fault_observer([&err](const Reason& reason) {
     err << "obsunix: encoding stopped: " << reason.message << '\n';
   });

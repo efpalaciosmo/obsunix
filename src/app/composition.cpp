@@ -8,6 +8,7 @@
 #include "obsunix/screencast/screencast.hpp"
 #include "obsunix/screencast/screencast_adapter.hpp"
 #include "output_guard.hpp"
+#include "scene_store.hpp"
 #include "source_feed.hpp"
 #include "unavailable.hpp"
 
@@ -29,6 +30,7 @@ struct Composition::Impl {
   std::unique_ptr<media::CoreMediaBinder> binder;
 #endif
   std::unique_ptr<SourceFeed> feed;
+  std::unique_ptr<SceneStore> scene_store;
 
   std::unique_ptr<CaptureAdapter> screen;
   std::unique_ptr<CaptureAdapter> camera;
@@ -171,8 +173,15 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
   }
 
   // ---- core and state observers ---------------------------------------------
+  SavedScenes saved;
+  if (!o.scene_file.empty()) saved = load_scenes(o.scene_file);
   m.core = std::make_unique<Core>(
-      CoreAdapters{*m.screen, *m.camera, *m.microphone, *recording, *streaming}, *m.clock);
+      CoreAdapters{*m.screen, *m.camera, *m.microphone, *recording, *streaming}, *m.clock,
+      std::move(saved.scenes), saved.active);
+  if (!o.scene_file.empty()) {
+    m.scene_store = std::make_unique<SceneStore>(o.scene_file);
+    m.core->subscribe(*m.scene_store);  // lives as long as the core
+  }
 #ifdef OBSUNIX_APP_HAVE_MEDIA
   if (m.engine) {
     // The binder activates sources in the engine; the feed replays after it.

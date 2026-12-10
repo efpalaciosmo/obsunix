@@ -32,6 +32,7 @@ obsunix_app_lib = static_library(
   'bootstrap.cpp',
   'composition.cpp',
   'output_guard.cpp',
+  'scene_store.cpp',
   'source_feed.cpp',
   include_directories: obsunix_inc,
   dependencies: app_deps,
