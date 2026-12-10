@@ -19,6 +19,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -153,8 +154,12 @@ class Window {
   bool frame_pending_ = false;
   bool needs_draw_ = true;
   bool done_ = false;
-  bool new_preview_ = false;
-  std::optional<VideoFrame> preview_;
+  // The newest picture of each canvas: horizontal, vertical.
+  struct Picture {
+    std::optional<VideoFrame> frame;
+    bool fresh = false;  // not yet uploaded
+  };
+  std::array<Picture, 2> pictures_;
   Clock_::time_point next_tick_{};
   std::string failure_;
 
@@ -627,6 +632,7 @@ void Window::on_pointer_button(uint32_t button, uint32_t state) {
   } else {
     ctl_->pointer_release(last_x_, last_y_);
   }
+  update_cursor();
 }
 
 void Window::set_cursor(const char* name) {
@@ -635,6 +641,7 @@ void Window::set_cursor(const char* name) {
   wl_cursor* cursor = wl_cursor_theme_get_cursor(cursor_theme_, name);
   if (!cursor && std::string(name) == "pointer") cursor = wl_cursor_theme_get_cursor(cursor_theme_, "hand2");
   if (!cursor && std::string(name) == "text") cursor = wl_cursor_theme_get_cursor(cursor_theme_, "xterm");
+  if (!cursor && std::string(name) == "move") cursor = wl_cursor_theme_get_cursor(cursor_theme_, "fleur");
   if (!cursor) cursor = wl_cursor_theme_get_cursor(cursor_theme_, "left_ptr");
   if (!cursor || cursor->image_count == 0) return;
   wl_cursor_image* image = cursor->images[0];
@@ -652,16 +659,15 @@ void Window::set_cursor(const char* name) {
 
 void Window::update_cursor() {
   const char* shape = "left_ptr";
-  if (ctl_) {
-    if (auto h = ctl_->hover()) {
-      switch (h->action) {
-        case Action::EditLocation:
-        case Action::EditEndpoint:
-        case Action::EditKey: shape = "text"; break;
-        case Action::None: break;
-        default: shape = "pointer"; break;
-      }
-    }
+  switch (ctl_ ? ctl_->cursor() : CursorShape::Default) {
+    case CursorShape::Default: break;
+    case CursorShape::Pointer: shape = "pointer"; break;
+    case CursorShape::Text: shape = "text"; break;
+    case CursorShape::Move: shape = "move"; break;
+    case CursorShape::ResizeTopLeft: shape = "nw-resize"; break;
+    case CursorShape::ResizeTopRight: shape = "ne-resize"; break;
+    case CursorShape::ResizeBottomLeft: shape = "sw-resize"; break;
+    case CursorShape::ResizeBottomRight: shape = "se-resize"; break;
   }
   set_cursor(shape);
 }
@@ -671,15 +677,17 @@ void Window::update_cursor() {
 void Window::draw() {
   if (!configured_ || !egl_window_ || !renderer_) return;
   const auto view = ctl_->view();
+  auto& [horizontal, vertical] = pictures_;
   const Frame frame = build_frame({view, logical_, scale_, *font_, ctl_->focus(), ctl_->hover(),
-                                   preview_.has_value() && view.preview.has_video});
+                                   horizontal.frame.has_value(), vertical.frame.has_value()});
   ctl_->set_hits(frame.hits);
 
   int bw = static_cast<int>(std::lround(logical_.w * scale_));
   int bh = static_cast<int>(std::lround(logical_.h * scale_));
   eglMakeCurrent(egl_display_, egl_surface_, egl_surface_, egl_context_);
-  renderer_->render(frame.ops, bw, bh, scale_, preview_ ? &*preview_ : nullptr, new_preview_);
-  new_preview_ = false;
+  renderer_->render(frame.ops, bw, bh, scale_, horizontal.frame ? &*horizontal.frame : nullptr,
+                    horizontal.fresh, vertical.frame ? &*vertical.frame : nullptr, vertical.fresh);
+  horizontal.fresh = vertical.fresh = false;
 
   frame_cb_ = wl_surface_frame(surface_);
   wl_callback_add_listener(frame_cb_, &Callbacks::frame, this);
@@ -693,8 +701,11 @@ int Window::poll_timeout_ms() const {
   auto wake = next_tick_;
   if (repeat_key_ && repeat_due_ < wake) wake = repeat_due_;
   // While there is a picture on screen, look for new preview frames at ~60 Hz.
-  if (preview_ && ctl_ && scene_visibility(ctl_->snapshot()).any()) {
-    wake = std::min(wake, now + std::chrono::milliseconds(8));
+  for (const CanvasId canvas : kAllCanvases) {
+    if (ctl_ && pictures_[canvas_index(canvas)].frame &&
+        scene_visibility(ctl_->snapshot(), canvas).any()) {
+      wake = std::min(wake, now + std::chrono::milliseconds(8));
+    }
   }
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(wake - now).count();
   return static_cast<int>(std::clamp<long long>(ms, 0, 1000));
@@ -754,16 +765,22 @@ void Window::loop() {
       next_tick_ = now + std::chrono::seconds(1);
       ctl_->tick();
       if (config_.mic_level) ctl_->set_mic_level(config_.mic_level());
-      ctl_->set_preview_drops(mailbox_.dropped());
+      ctl_->set_preview_drops(mailbox_.dropped() +
+                              (config_.vertical_preview ? config_.vertical_preview->dropped() : 0));
     }
     const auto& mic = ctl_->snapshot().source(SourceSlot::Microphone);
     if (config_.mic_level && mic.status == SourceStatus::Active && !ctl_->snapshot().scene.mic.muted) {
       ctl_->set_mic_level(config_.mic_level());
     }
-    if (auto frame = mailbox_.take()) {
-      preview_ = std::move(*frame);
-      new_preview_ = true;
-      needs_draw_ = true;
+    for (const CanvasId canvas : kAllCanvases) {
+      PreviewMailbox* source = canvas == CanvasId::Horizontal ? &mailbox_ : config_.vertical_preview;
+      if (!source) continue;
+      if (auto frame = source->take()) {
+        auto& picture = pictures_[canvas_index(canvas)];
+        picture.frame = std::move(*frame);
+        picture.fresh = true;
+        needs_draw_ = true;
+      }
     }
     if (ctl_->take_dirty()) needs_draw_ = true;
     if (ctl_->close_ready()) done_ = true;

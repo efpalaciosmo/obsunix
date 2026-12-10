@@ -24,13 +24,15 @@ struct FrameInputs {
   const TextMetrics& metrics;
   std::optional<ControlId> focus;
   std::optional<ControlId> hover;
-  bool preview_present = false;  // the shell has a preview frame to draw
+  bool preview_present = false;           // the shell has a horizontal preview frame
+  bool vertical_preview_present = false;  // and a vertical one
 };
 
 struct Frame {
   DrawList ops;
   std::vector<Hit> hits;  // topmost last; modal layers contain only their own controls
-  Rect preview;           // where the preview picture goes
+  Rect preview;           // where the horizontal canvas is drawn
+  Rect vertical_preview;  // and the vertical one
 };
 
 Frame build_frame(const FrameInputs& in);

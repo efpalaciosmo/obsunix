@@ -6,11 +6,17 @@
 // hit regions of the last frame it drew.
 //
 // Pending vs confirmed. The controller never changes what it shows ahead of
-// the core. A command it submits is "pending" until the core has processed it:
+// the core, with two exceptions that follow the hand: the gain slider and a
+// layer being moved or resized show the value being set, marked as pending.
+// Any other command it submits is "pending" until the core has processed it:
 // the view marks the control, and the confirmed value stays on screen until an
 // update arrives. The core emits nothing for a command that changes nothing,
 // so call settle() after every Core::pump(); it ends the pending period for
 // everything submitted before that pump.
+//
+// Layer edits are rate limited by that same call: at most one SetLayer per
+// pump, however many pointer events arrive, and settle() submits the newest
+// geometry that is still unsent.
 
 #include <cstdint>
 #include <filesystem>
@@ -21,6 +27,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "layers.hpp"
 #include "model.hpp"
 #include "obsunix/commands.hpp"
 #include "obsunix/core.hpp"
@@ -36,6 +43,11 @@ struct KeyEvent {
   bool shift = false;
   bool ctrl = false;
   bool alt = false;
+};
+
+// What the pointer should look like where it is.
+enum class CursorShape : std::uint8_t {
+  Default, Pointer, Text, Move, ResizeTopLeft, ResizeTopRight, ResizeBottomLeft, ResizeBottomRight,
 };
 
 struct StudioHooks {
@@ -56,7 +68,8 @@ class StudioController final : public StateObserver {
   void on_update(const Update& update) override;
 
   // Ends the pending period for commands submitted before the pump that just
-  // returned. Call it on the thread that pumps.
+  // returned. Call it on the thread that pumps. It may submit a layer edit that
+  // was waiting for that pump.
   void settle();
 
   // ---- input ----
@@ -88,22 +101,59 @@ class StudioController final : public StateObserver {
   StudioView view() const;
   std::optional<ControlId> focus() const { return focus_; }
   std::optional<ControlId> hover() const { return hover_; }
+  CursorShape cursor() const;
   bool take_dirty();
   bool wants_text_input() const;
   const std::vector<Hit>& hits() const { return hits_; }
 
  private:
+  struct Drag {
+    SceneId scene;
+    CanvasId canvas = CanvasId::Horizontal;
+    SourceSlot slot = SourceSlot::Screen;
+    Handle handle = Handle::Move;
+    float x = 0, y = 0;  // where it started
+    LayerRect origin;
+    Rect area;  // the canvas on screen
+    bool moved = false;
+  };
+
   CommandId submit(Command command);
   void activate(ControlId id);
+  // Activates the focused control if it is still available.
+  void activate_focus();
   void move_focus(int step);
+  // Moves focus among the controls of one kind (rows of a list, a segment group).
+  void move_within(Action action, int step);
+  void set_focus(std::optional<ControlId> id);
   void edit_key(const KeyEvent& event, FieldState& field);
   FieldState* focused_field();
   void sync_fields(const Snapshot& next);
+  void follow_lists(const Snapshot& next);
   void set_gain_from_x(float x, bool final);
   void step_gain(float delta);
   void start_recording();
-  void start_streaming();
   void stop_outputs_for_close();
+
+  // ---- scenes and layers ----
+  void open_prompt(ScenePrompt::Kind kind, SceneId scene);
+  void confirm_prompt();
+  void set_canvas(CanvasId canvas);
+  // Layers of a canvas of the active scene as shown, bottom first.
+  std::optional<std::array<Layer, 2>> shown_layers(CanvasId canvas) const;
+  // The layer of the active scene including what has not been confirmed yet.
+  std::optional<LayerEdit> current_layer(CanvasId canvas, SourceSlot slot) const;
+  void edit_layer(const LayerEdit& edit);
+  void flush_layer();
+  void nudge_layer(const KeyEvent& event);
+  void drag_to(float x, float y);
+  void cancel_drag();
+
+  // ---- destinations ----
+  void open_editor(DestinationId id);
+  void save_destination();
+
+  void close_modal(ControlId back_to);
   LocalUi local() const;
   std::optional<Rect> rect_of(ControlId id) const;
   void mark() { dirty_ = true; }
@@ -119,6 +169,10 @@ class StudioController final : public StateObserver {
   std::optional<ControlId> focus_;
   std::optional<ControlId> hover_;
   std::optional<ControlId> pressed_;
+  std::optional<Drag> drag_;
+  std::optional<LayerEdit> sent_layer_;
+  bool layer_in_flight_ = false;  // a SetLayer was submitted since the last settle()
+  float pointer_x_ = 0, pointer_y_ = 0;
   bool dragging_gain_ = false;
   float last_gain_sent_ = -1.0f;
   bool dirty_ = true;

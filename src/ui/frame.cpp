@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "layers.hpp"
 #include "theme.hpp"
 
 namespace obsunix::ui {
@@ -10,15 +11,20 @@ namespace {
 
 using namespace theme;
 
-constexpr float kMargin = 16;
-constexpr float kGap = 12;
+constexpr float kMargin = 12;
+constexpr float kGap = 10;
 constexpr float kStatusH = 28;
-constexpr float kPad = 14;
+constexpr float kPad = 12;
 constexpr float kRadius = 10;
-constexpr float kBottomH = 188;
-constexpr float kLayoutBarH = 40;
+constexpr float kLayoutBarH = 36;
+constexpr float kSourcesH = 204;
+constexpr float kLayersH = 238;
+constexpr float kSceneRowH = 30;
+constexpr float kDestinationRowH = 52;
+constexpr float kPagerH = 24;
 constexpr float kFont = 13;
 constexpr float kSmall = 12;
+constexpr float kLine = 16;  // of a kSmall paragraph
 
 Color tone_color(Tone t) {
   switch (t) {
@@ -41,33 +47,39 @@ class Builder {
     fill({0, 0, W, H}, kWindow);
 
     const float content_h = H - kStatusH - 2 * kMargin;
-    const float right_w = std::clamp(W * 0.30f, 320.0f, 400.0f);
-    const float left_w = std::max(0.0f, W - 2 * kMargin - kGap - right_w);
-    const float right_x = kMargin + left_w + kGap;
+    const float left_w = std::floor(std::clamp(W * 0.19f, 216.0f, 264.0f));
+    const float right_w = std::floor(std::clamp(W * 0.27f, 300.0f, 390.0f));
+    const float center_w = std::max(0.0f, W - 2 * kMargin - 2 * kGap - left_w - right_w);
+    const float center_x = kMargin + left_w + kGap;
+    const float right_x = center_x + center_w + kGap;
 
-    // Left column: layout selector, preview, sources and audio.
-    layout_bar({kMargin, kMargin, left_w, kLayoutBarH});
+    // Left column: scenes and the layers of the canvas being edited.
+    const float scenes_h = std::max(150.0f, content_h - kLayersH - kGap);
+    scenes_card({kMargin, kMargin, left_w, scenes_h});
+    layers_card({kMargin, kMargin + scenes_h + kGap, left_w, kLayersH});
+
+    // Center: presets, both canvases, sources and audio.
+    layout_bar({center_x, kMargin, center_w, kLayoutBarH});
     const float preview_y = kMargin + kLayoutBarH + kGap;
-    const float preview_h = std::max(120.0f, content_h - kLayoutBarH - 2 * kGap - kBottomH);
-    preview_card({kMargin, preview_y, left_w, preview_h});
-    const float bottom_y = preview_y + preview_h + kGap;
-    const float sources_w = std::floor((left_w - kGap) * 0.58f);
-    sources_card({kMargin, bottom_y, sources_w, kBottomH});
-    audio_card({kMargin + sources_w + kGap, bottom_y, left_w - sources_w - kGap, kBottomH});
+    const float preview_h = std::max(160.0f, content_h - kLayoutBarH - 2 * kGap - kSourcesH);
+    preview_card({center_x, preview_y, center_w, preview_h});
+    sources_card({center_x, preview_y + preview_h + kGap, center_w, kSourcesH});
 
-    // Right column: recording, then the live stream.
-    const float rec_h = 244;
-    recording_card({right_x, kMargin, right_w, rec_h});
-    const float stream_h = std::max(262.0f, content_h - rec_h - kGap);
-    stream_card({right_x, kMargin + rec_h + kGap, right_w, stream_h});
+    // Right column: recording, then the broadcast.
+    const float rec_h = recording_card({right_x, kMargin, right_w, content_h});
+    broadcast_card({right_x, kMargin + rec_h + kGap, right_w, content_h - rec_h - kGap});
 
     status_bar({0, H - kStatusH, W, kStatusH});
 
     // Overlays last so they sit on top; they are modal for hit testing.
-    if (v_.menu) {
-      menu();
-    } else if (v_.dialog) {
+    if (v_.dialog) {
       dialog(W, H);
+    } else if (v_.editor) {
+      editor(W, H);
+    } else if (v_.prompt) {
+      prompt(W, H);
+    } else if (v_.menu) {
+      menu();
     }
     return std::move(frame_);
   }
@@ -194,54 +206,273 @@ class Builder {
     if (f.enabled) add_hit(id, box);
   }
 
+  // A small on/off switch. The state is also in the button's label.
+  void toggle(ControlId id, Rect r, const Button& b) {
+    const Rect track{r.x, r.y + (r.h - 18) / 2, 34, 18};
+    fill(track, b.active ? kAccent : (hovered(id) ? kRaisedHover : kBorder), 9);
+    fill({b.active ? track.right() - 16 : track.x + 2, track.y + 2, 14, 14},
+         b.active ? kOnAccent : kText, 7);
+    if (b.pending) stroke(track, kAccentText, 1.5f, 9);
+    if (focused(id)) focus_ring(track, 9);
+    if (b.enabled) add_hit(id, r);
+  }
+
+  void segment(ControlId id, Rect r, const std::string& label, bool selected, bool pending = false) {
+    const Color bg = selected ? kAccent : (hovered(id) ? kRaisedHover : kRaised.with_alpha(0));
+    fill(r, bg, 8);
+    if (pending) stroke(r, kAccent, 1.5f, 8);
+    text(label + (pending ? "\xE2\x80\xA6" : ""), {r.x + 6, r.y, r.w - 12, r.h},
+         selected ? kOnAccent : kText, kFont, true, TextAlign::Center);
+    if (focused(id)) focus_ring(r, 8);
+    add_hit(id, r);
+  }
+
+  // Previous and next page of a list that does not fit.
+  void pager(Action action, Rect r, std::size_t first, std::size_t last, std::size_t previous,
+             std::size_t count) {
+    const float bw = 28;
+    const auto arrow = [&](Rect box, const char* glyph, bool enabled, std::size_t target) {
+      const ControlId id = control(action, static_cast<std::int64_t>(target));
+      fill(box, enabled && hovered(id) ? kRaisedHover : kRaised.with_alpha(enabled ? 255 : 90), 6);
+      text(glyph, box, enabled ? kText : kTextDisabled, 15, true, TextAlign::Center);
+      if (enabled) {
+        if (focused(id)) focus_ring(box, 6);
+        add_hit(id, box);
+      }
+    };
+    arrow({r.x, r.y, bw, r.h}, "\xE2\x80\xB9", first > 0, previous);
+    arrow({r.right() - bw, r.y, bw, r.h}, "\xE2\x80\xBA", last < count, last);
+    text(std::to_string(first + 1) + "\xE2\x80\x93" + std::to_string(last) + " of " + std::to_string(count),
+         {r.x + bw, r.y, r.w - 2 * bw, r.h}, kTextDim, kSmall, false, TextAlign::Center);
+  }
+
   // ---- regions ----
+
+  void scenes_card(Rect r) {
+    card(r, "SCENES");
+    const float x = r.x + kPad - 2;
+    const float w = r.w - 2 * (kPad - 2);
+    const auto& s = v_.scenes;
+
+    const float button_h = 28;
+    const float buttons_y = r.bottom() - 10 - 2 * button_h - 6;
+    const float half = (w - 6) / 2;
+    button(control(Action::NewScene), {x, buttons_y, half, button_h}, s.create);
+    button(control(Action::DuplicateScene), {x + half + 6, buttons_y, half, button_h}, s.duplicate);
+    button(control(Action::RenameScene), {x, buttons_y + button_h + 6, half, button_h}, s.rename);
+    button(control(Action::RemoveScene), {x + half + 6, buttons_y + button_h + 6, half, button_h},
+           s.remove);
+
+    const float top = r.y + 32;
+    float area = buttons_y - 8 - top;
+    const std::size_t count = s.rows.size();
+    const float step = kSceneRowH + 3;
+    auto per_page = static_cast<std::size_t>(std::max(1.0f, std::floor((area + 3) / step)));
+    const bool paged = count > per_page;
+    if (paged) {
+      area -= kPagerH + 4;
+      per_page = static_cast<std::size_t>(std::max(1.0f, std::floor((area + 3) / step)));
+    }
+    // Whole pages, except that the last one is filled from the end.
+    const std::size_t first = paged ? std::min(s.anchor / per_page * per_page, count - per_page) : 0;
+    const std::size_t last = std::min(count, first + per_page);
+    float y = top;
+    for (std::size_t i = first; i < last; ++i, y += step) {
+      const auto& row = s.rows[i];
+      const ControlId id = control(Action::SelectScene, row.id);
+      const Rect box{x, y, w, kSceneRowH};
+      fill(box, row.active ? kAccent : (hovered(id) ? kRaisedHover : kRaised.with_alpha(120)), 7);
+      if (row.pending) stroke(box, kAccent, 1.5f, 7);
+      text(row.name + (row.pending ? "\xE2\x80\xA6" : ""), {box.x + 10, box.y, box.w - 20, box.h},
+           row.active ? kOnAccent : kText, kFont, row.active);
+      if (focused(id)) focus_ring(box, 7);
+      add_hit(id, box);
+    }
+    if (paged) {
+      pager(Action::ScrollScenes, {x, buttons_y - 8 - kPagerH, w, kPagerH}, first, last,
+            first >= per_page ? first - per_page : 0, count);
+    }
+  }
+
+  void layers_card(Rect r) {
+    card(r, "LAYERS");
+    const float x = r.x + kPad - 2;
+    const float w = r.w - 2 * (kPad - 2);
+    const auto& panel = v_.layers;
+    float y = r.y + 30;
+
+    fill({x, y, w, 28}, kWindow, 8);
+    const float half = (w - 4) / 2;
+    for (std::size_t i = 0; i < kAllCanvases.size(); ++i) {
+      const CanvasId c = kAllCanvases[i];
+      segment(control(Action::EditCanvas, c),
+              {x + 2 + half * static_cast<float>(i), y + 2, half, 24}, canvas_label(c),
+              panel.canvas == c);
+    }
+    y += 36;
+
+    // Top layer first, as they stack.
+    for (const auto& row : panel.rows) {
+      const ControlId name = control(Action::SelectLayer, row.slot);
+      toggle(control(Action::ToggleLayer, row.slot), {x, y, 34, 30}, row.toggle);
+      const Rect box{x + 40, y, w - 40 - 36, 30};
+      fill(box, hovered(name) ? kRaisedHover : kRaised.with_alpha(row.selected ? 255 : 90), 7);
+      if (row.selected) fill({box.x, box.y + 6, 3, box.h - 12}, kAccent, 1.5f);
+      text(row.name, {box.x + 10, box.y, box.w - 14, box.h},
+           row.toggle.active ? (row.selected ? kAccentText : kText) : kTextDim, kFont, row.selected);
+      if (focused(name)) focus_ring(box, 7);
+      add_hit(name, box);
+      button(control(Action::SwapLayers, row.slot), {x + w - 30, y, 30, 30}, plain(row.swap));
+      y += 34;
+    }
+    y += 4;
+    text(panel.position, {x, y, w, 16}, kTextDim, kSmall);
+    text(panel.size, {x, y + 16, w, 16}, kTextDim, kSmall);
+    y += 36;
+    button(control(Action::FillLayer), {x, y, w, 28}, panel.fill);
+    y += 32;
+    text("Drag on the preview", {x, y, w, 16}, kTextDisabled, kSmall);
+    text("Arrows move, Shift resizes", {x, y + 15, w, 16}, kTextDisabled, kSmall);
+  }
+
+  // The arrow buttons keep their glyph while pending instead of gaining "…".
+  static Button plain(Button b) {
+    if (b.pending) b.enabled = false;
+    b.pending = false;
+    return b;
+  }
 
   void layout_bar(Rect r) {
     fill(r, kSurface, kRadius);
     const float seg_w = (r.w - 8) / 3.0f;
     for (std::size_t i = 0; i < v_.layouts.size(); ++i) {
       const auto& l = v_.layouts[i];
-      const ControlId id = control(Action::SetLayout, static_cast<int>(l.layout));
-      const Rect seg{r.x + 4 + seg_w * static_cast<float>(i), r.y + 4, seg_w, r.h - 8};
-      Color bg = l.selected ? kAccent : (hovered(id) ? kRaisedHover : kRaised.with_alpha(0));
-      fill(seg, bg, 8);
-      if (l.pending) stroke(seg, kAccent, 1.5f, 8);
-      text(l.label + (l.pending ? "\xE2\x80\xA6" : ""), {seg.x + 8, seg.y, seg.w - 16, seg.h},
-           l.selected ? kOnAccent : kText, kFont, true, TextAlign::Center);
-      if (focused(id)) focus_ring(seg, 8);
-      add_hit(id, seg);
+      segment(control(Action::SetLayout, l.layout),
+              {r.x + 4 + seg_w * static_cast<float>(i), r.y + 4, seg_w, r.h - 8}, l.label,
+              l.selected, l.pending);
     }
   }
 
   void preview_card(Rect r) {
     fill(r, kSurface, kRadius);
     const float caption_h = 30;
-    const Rect pic{r.x + 6, r.y + 6, r.w - 12, r.h - 12 - caption_h};
-    fill(pic, kPreviewBackdrop, 6);
-    frame_.preview = pic;
-    if (v_.preview.has_video && in_.preview_present) {
-      frame_.ops.push_back(PreviewSurface{pic});
-    } else if (v_.preview.has_video) {
-      text("Waiting for the first frame\xE2\x80\xA6", {pic.x, pic.y + pic.h / 2 - 12, pic.w, 24}, kTextDim,
-           16, true, TextAlign::Center);
+    const float area_top = r.y + 34;
+    const float area_h = std::max(40.0f, r.bottom() - caption_h - kCanvasHitMargin - area_top);
+    const float gap = 2 * kCanvasHitMargin + 6;
+    const float inner_w = std::max(0.0f, r.w - 2 * (kCanvasHitMargin + 4));
+
+    // The vertical canvas takes its height up to a share of the width; the
+    // horizontal one takes the rest. Neither depends on which one is edited,
+    // so selecting a canvas never moves it under the pointer.
+    const float v_w = std::floor(std::min(area_h * 9.0f / 16.0f, inner_w * 0.3f));
+    const float v_h = std::floor(v_w * 16.0f / 9.0f);
+    const float h_w = std::floor(std::max(0.0f, std::min(inner_w - gap - v_w, area_h * 16.0f / 9.0f)));
+    const float h_h = std::floor(h_w * 9.0f / 16.0f);
+    const float x = r.x + std::floor((r.w - h_w - gap - v_w) / 2);
+    const float y = area_top + std::floor((area_h - std::max(h_h, v_h)) / 2);
+
+    frame_.preview = {x, y, h_w, h_h};
+    frame_.vertical_preview = {x + h_w + gap, y, v_w, v_h};
+    canvas(v_.canvases[0], frame_.preview, in_.preview_present);
+    canvas(v_.canvases[1], frame_.vertical_preview, in_.vertical_preview_present);
+
+    const Rect bottom{r.x + kPad, r.bottom() - caption_h, r.w - 2 * kPad, caption_h - 2};
+    const auto& edited = v_.canvases[canvas_index(v_.layers.canvas)];
+    if (v_.notice) {
+      notice(bottom);
+    } else if (edited.has_video) {
+      text(edited.caption, bottom, kTextDim, kSmall);
     } else {
-      text(v_.preview.empty_title, {pic.x + 16, pic.y + pic.h / 2 - 30, pic.w - 32, 28}, kText, 18, true,
-           TextAlign::Center);
-      text(v_.preview.empty_detail, {pic.x + 16, pic.y + pic.h / 2 + 2, pic.w - 32, 22}, kTextDim, kFont,
-           false, TextAlign::Center);
+      const float title_w = std::min(tw(edited.empty_title, kSmall, true), bottom.w);
+      text(edited.empty_title, {bottom.x, bottom.y, title_w + 1, bottom.h}, kText, kSmall, true);
+      text(edited.empty_detail, {bottom.x + title_w + 10, bottom.y, bottom.w - title_w - 10, bottom.h},
+           kTextDim, kSmall);
     }
-    text(v_.preview.caption, {r.x + kPad, r.bottom() - caption_h, r.w - 2 * kPad, caption_h}, kTextDim,
-         kSmall);
-    if (v_.notice) notice(pic);
   }
 
-  void notice(Rect pic) {
-    const Rect r{pic.x + 12, pic.y + 12, pic.w - 24, 34};
+  void canvas(const CanvasView& c, Rect area, bool present) {
+    // Title and the outputs that show this canvas.
+    float right = area.right();
+    for (auto it = c.uses.rbegin(); it != c.uses.rend(); ++it) {
+      const float bw = tw(it->text, kSmall, true) + 26;
+      badge(right, area.y - 26, *it, bw);
+      right -= bw + 4;
+    }
+    text(c.title, {area.x, area.y - 26, right - area.x - 4, 20}, c.editing ? kAccentText : kTextDim,
+         kSmall, true);
+
+    fill(area, kPreviewBackdrop);
+    const bool picture = present && c.has_video;
+    if (picture) frame_.ops.push_back(PreviewSurface{area, static_cast<int>(canvas_index(c.id))});
+
+    // Placeholders where a layer has no picture, so the composition can be
+    // edited before (or without) frames.
+    for (std::size_t i = 0; i < c.layers.size(); ++i) {
+      const auto& layer = c.layers[i];
+      if (!layer.visible || (picture && layer.source_active)) continue;
+      const Rect box = layer_box(area, layer.rect);
+      if (box.w < 1 || box.h < 1) continue;
+      const Color tint = layer.slot == SourceSlot::Screen ? rgb(0x3584e4) : rgb(0xc061cb);
+      // Over a picture, a fill would tint what is composed above this layer.
+      if (!picture) fill(box, tint.with_alpha(layer.slot == SourceSlot::Screen ? 48 : 90));
+      stroke(box, tint.with_alpha(200), 1);
+      // A label hidden under the layer above is not drawn.
+      if (i == 0 && c.layers[1].visible &&
+          layer_box(area, c.layers[1].rect).contains(box.x + box.w / 2, box.y + box.h / 2)) {
+        continue;
+      }
+      std::string note = layer.note;
+      if (layer.source_active) {
+        note = "Waiting for the first frame\xE2\x80\xA6";
+        if (tw(note, kSmall) > box.w - 8) note = "Waiting\xE2\x80\xA6";
+      }
+      const float cy = box.y + box.h / 2;
+      if (box.h >= 40 && box.w >= 48) {
+        text(layer.name, {box.x + 4, cy - 17, box.w - 8, 17}, kText, kSmall, true, TextAlign::Center);
+        text(note, {box.x + 4, cy, box.w - 8, 16}, kTextDim, kSmall, false, TextAlign::Center);
+      } else if (box.h >= 16 && box.w >= 48) {
+        text(layer.name, {box.x + 4, cy - 8, box.w - 8, 16}, kText, kSmall, true, TextAlign::Center);
+      }
+    }
+    if (!c.layers[0].visible && !c.layers[1].visible) {
+      text("Both layers hidden", {area.x + 4, area.y + area.h / 2 - 10, area.w - 8, 20}, kTextDim,
+           kSmall, false, TextAlign::Center);
+    }
+
+    stroke({area.x - 1, area.y - 1, area.w + 2, area.h + 2}, c.editing ? kAccent : kBorder, 1);
+
+    // The selected layer's box and its corners.
+    for (const auto& layer : c.layers) {
+      if (!layer.selected) continue;
+      const Rect box = layer_box(area, layer.rect);
+      if (box.w < 1 || box.h < 1) continue;
+      if (!layer.visible) {
+        stroke(box, kTextDim.with_alpha(150), 1);
+        continue;
+      }
+      const Color line = layer.pending ? kAccentText : kAccent;
+      stroke(box, line, 1.5f);
+      const float h = kHandleSize;
+      for (const float hx : {box.x, box.right()}) {
+        for (const float hy : {box.y, box.bottom()}) {
+          fill({hx - h / 2, hy - h / 2, h, h}, line, 2);
+        }
+      }
+    }
+
+    const ControlId id = control(Action::Canvas, c.id);
+    const Rect grown{area.x - kCanvasHitMargin, area.y - kCanvasHitMargin,
+                     area.w + 2 * kCanvasHitMargin, area.h + 2 * kCanvasHitMargin};
+    if (focused(id)) stroke(grown, kAccent, 2, 6);
+    add_hit(id, grown);
+  }
+
+  void notice(Rect r) {
     const Color c = tone_color(v_.notice->tone);
     fill(r, rgb(0x2a2420, 240), 8);
     stroke(r, c, 1.5f, 8);
-    const Rect close{r.right() - 30, r.y + 4, 26, 26};
-    text(v_.notice->text, {r.x + 12, r.y, r.w - 52, r.h}, kText, kFont);
+    const Rect close{r.right() - 26, r.y + 2, 24, r.h - 4};
+    text(v_.notice->text, {r.x + 10, r.y, r.w - 42, r.h}, kText, kSmall);
     const ControlId id = control(Action::DismissNotice);
     fill(close, hovered(id) ? kRaisedHover : kRaised, 6);
     text("\xC3\x97", close, kText, 16, true, TextAlign::Center);
@@ -249,157 +480,200 @@ class Builder {
     add_hit(id, close);
   }
 
-  void source_row(const SourceRow& s, Rect r) {
-    const bool screen = s.slot == SourceSlot::Screen;
-    const float btn_h = 28;
-    const float remove_w = 66;
-    const float choose_w = 80;
-    const float buttons_w = choose_w + remove_w + 8;
-    const Rect text_area{r.x, r.y, r.w - buttons_w - 10, r.h};
+  void source_column(const SourceRow& s, Rect r) {
+    text(s.title, {r.x, r.y, r.w, 16}, kTextDim, kSmall, true);
+    badge(r.x + std::min(tw(s.status.text, kSmall, true) + 26, r.w), r.y + 18, s.status, r.w);
+    text(s.name, {r.x, r.y + 42, r.w, 20}, kText, kFont, true);
+    paragraph(s.detail, {r.x, r.y + 63, r.w, 2 * kLine}, tone_color(s.detail_tone), kSmall, 2);
 
-    const float title_w = tw(s.title, kSmall, true);
-    text(s.title, {text_area.x, r.y, title_w + 2, 18}, kTextDim, kSmall, true);
-    badge(text_area.x + title_w + 10 + std::min(tw(s.status.text, kSmall, true) + 26, text_area.w - title_w - 10),
-          r.y - 1, s.status, text_area.w - title_w - 10);
-    text(s.name, {text_area.x, r.y + 21, text_area.w, 22}, kText, 14, true);
-    if (!s.detail.empty()) {
-      text(s.detail, {text_area.x, r.y + 44, text_area.w, 18}, tone_color(s.detail_tone), kSmall);
-    }
-
-    const float by = r.y + 18;
     Button choose = s.choose;
-    if (screen && choose.label.rfind("Share", 0) == 0) choose.label = "Share\xE2\x80\xA6";
-    const auto cid = control(Action::ChooseSource, static_cast<int>(s.slot));
-    const Rect crect{r.right() - buttons_w, by, choose_w, btn_h};
+    if (choose.label.rfind("Share", 0) == 0) choose.label = "Share\xE2\x80\xA6";
+    const float choose_w = std::floor((r.w - 6) * 0.55f);
+    const auto cid = control(Action::ChooseSource, s.slot);
+    const Rect crect{r.x, r.y + 98, choose_w, 28};
     button(cid, crect, choose);
     rects_.push_back({cid, crect});
-    button(control(Action::RemoveSource, static_cast<int>(s.slot)),
-           {r.right() - remove_w, by, remove_w, btn_h}, s.remove);
+    button(control(Action::RemoveSource, s.slot), {r.x + choose_w + 6, r.y + 98, r.w - choose_w - 6, 28},
+           s.remove);
   }
 
   void sources_card(Rect r) {
-    card(r, "SOURCES");
-    const float row_h = 68;
-    const float y0 = r.y + 34;
-    source_row(v_.screen, {r.x + kPad, y0, r.w - 2 * kPad, row_h});
-    fill({r.x + kPad, y0 + row_h + 2, r.w - 2 * kPad, 1}, kRaised);
-    source_row(v_.camera, {r.x + kPad, y0 + row_h + 8, r.w - 2 * kPad, row_h});
-  }
-
-  void audio_card(Rect r) {
-    card(r, "AUDIO MIXER");
-    const auto& m = v_.mic;
+    card(r, "SOURCES AND AUDIO");
     const float x = r.x + kPad;
     const float w = r.w - 2 * kPad;
-    float y = r.y + 32;
+    const float column = std::floor((w - 2 * kGap) / 3);
+    source_column(v_.screen, {x, r.y + 30, column, 126});
+    source_column(v_.camera, {x + column + kGap, r.y + 30, column, 126});
+    source_column(v_.mic.device, {x + 2 * (column + kGap), r.y + 30, column, 126});
+    audio_row({x, r.y + 164, w, 32});
+  }
 
-    text(m.device.name, {x, y, w, 22}, kText, 14, true);
-    y += 26;
+  void audio_row(Rect r) {
+    const auto& m = v_.mic;
+    fill({r.x, r.y - 5, r.w, 1}, kRaised);
+    const float label_w = 70, mute_w = 78, val_w = 48;
+    text("Mic gain", {r.x, r.y + 2, label_w, 28}, kTextDim, kSmall, true);
 
-    // Status on the left, device buttons on the right.
-    const float remove_w = 66, choose_w = 88;
-    const float buttons_w = choose_w + remove_w + 6;
-    const auto cid = control(Action::ChooseSource, static_cast<int>(SourceSlot::Microphone));
-    const Rect crect{x + w - buttons_w, y, choose_w, 26};
-    button(cid, crect, m.device.choose);
-    rects_.push_back({cid, crect});
-    button(control(Action::RemoveSource, static_cast<int>(SourceSlot::Microphone)),
-           {x + w - remove_w, y, remove_w, 26}, m.device.remove);
-    const float badge_max = w - buttons_w - 8;
-    badge(x + std::min(tw(m.device.status.text, kSmall, true) + 26, badge_max), y + 3, m.device.status,
-          badge_max);
-    y += 30;
-    if (!m.device.detail.empty()) {
-      text(m.device.detail, {x, y, w, 16}, tone_color(m.device.detail_tone), kSmall);
-      y += 18;
-    }
-
-    // Level meter.
-    const Rect meter{x, y, w, 10};
-    fill(meter, kRaised, 5);
-    if (m.level && m.meter_live) {
-      const float full = meter.w * *m.level;
-      const float t1 = meter.w * 0.7f, t2 = meter.w * 0.9f;
-      fill({meter.x, meter.y, std::min(full, t1), meter.h}, kGood, 5);
-      if (full > t1) fill({meter.x + t1, meter.y, std::min(full, t2) - t1, meter.h}, kWarn);
-      if (full > t2) fill({meter.x + t2, meter.y, full - t2, meter.h}, kBad);
-    }
-    y += 18;
-
-    // Gain slider, value, mute.
-    const float mute_w = 78, val_w = 50;
-    const Rect slider{x + 4, y, w - mute_w - val_w - 20, 28};
+    // Gain slider with the level meter under its track.
+    const Rect slider{r.x + label_w + 4, r.y + 2, r.w - label_w - mute_w - val_w - 24, 28};
     const ControlId gid = control(Action::MicGain);
-    const float track_y = slider.y + slider.h / 2 - 3;
+    const float track_y = slider.y + 8;
     fill({slider.x, track_y, slider.w, 6}, kRaised, 3);
     const float frac = std::clamp(m.gain / m.gain_max, 0.0f, 1.0f);
     fill({slider.x, track_y, slider.w * frac, 6}, m.gain_pending ? kAccentText : kAccent, 3);
     fill({slider.x + slider.w / m.gain_max - 0.5f, track_y - 3, 1, 12}, kTextDim);  // 100% tick
-    const float tx = slider.x + slider.w * frac;
-    fill({tx - 8, slider.y + slider.h / 2 - 8, 16, 16}, kText, 8);
-    if (focused(gid)) focus_ring({slider.x - 8, slider.y, slider.w + 16, slider.h}, 8);
-    add_hit(gid, {slider.x - 8, slider.y, slider.w + 16, slider.h});
-    text(m.gain_text, {slider.right() + 12, y, val_w, 28}, m.gain_pending ? kAccentText : kText, kFont, true,
-         TextAlign::Right);
-    button(control(Action::ToggleMute), {x + w - mute_w, y, mute_w, 28}, m.mute);
+    fill({slider.x + slider.w * frac - 7, track_y - 4, 14, 14}, kText, 7);
+
+    const Rect meter{slider.x, slider.y + 21, slider.w, 5};
+    fill(meter, kRaised, 2.5f);
+    if (m.level && m.meter_live) {
+      const float full = meter.w * *m.level;
+      const float t1 = meter.w * 0.7f, t2 = meter.w * 0.9f;
+      fill({meter.x, meter.y, std::min(full, t1), meter.h}, kGood, 2.5f);
+      if (full > t1) fill({meter.x + t1, meter.y, std::min(full, t2) - t1, meter.h}, kWarn);
+      if (full > t2) fill({meter.x + t2, meter.y, full - t2, meter.h}, kBad);
+    }
+    const Rect grab{slider.x - 8, slider.y, slider.w + 16, slider.h};
+    if (focused(gid)) focus_ring(grab, 8);
+    // The hit's width is the track's, so a click maps to the gain under it.
+    add_hit(gid, {slider.x, slider.y, slider.w, slider.h});
+
+    text(m.gain_text, {slider.right() + 8, r.y + 2, val_w, 28}, m.gain_pending ? kAccentText : kText,
+         kFont, true, TextAlign::Right);
+    button(control(Action::ToggleMute), {r.right() - mute_w, r.y + 2, mute_w, 28}, m.mute);
   }
 
-  void recording_card(Rect r) {
-    card(r, "");
+  // Returns the height used, which depends on what there is to say.
+  float recording_card(Rect r) {
     const auto& o = v_.recording;
     const float x = r.x + kPad;
     const float w = r.w - 2 * kPad;
-    float y = r.y + 12;
-    text(o.title, {x, y, 120, 22}, kText, 15, true);
+    float lines = 0;
+    if (!o.detail.empty()) {
+      lines = kLine * static_cast<float>(wrap(width_fn(kSmall, false), o.detail, w, 4).size());
+    } else if (!o.hint.empty()) {
+      lines = 18;
+    }
+    const float h = 138 + lines + (o.show_open_folder ? 36 : 0) + 8;
+    card({r.x, r.y, r.w, h}, "");
+
+    float y = r.y + 10;
+    text(o.title, {x, y, 100, 22}, kText, 15, true);
     const float bw = tw(o.status.text, kSmall, true) + 26;
     badge(x + w, y + 1, o.status, w * 0.6f);
     if (!o.elapsed.empty()) {
       text(o.elapsed, {x + 100, y, w - 100 - bw - 8, 22}, kText, 15, true, TextAlign::Right);
     }
-    y += 32;
+    y += 28;
     const float browse_width = o.choose_folder ? 100 : 0;
     field(control(Action::EditLocation), {x, y, w - browse_width, 52}, v_.location);
     if (o.choose_folder) {
       button(control(Action::ChooseRecordingFolder), {x + w - 92, y + 18, 92, 32}, *o.choose_folder);
     }
-    y += 60;
-    button(control(Action::ToggleRecording), {x, y, w, 38}, o.action,
+    y += 58;
+    button(control(Action::ToggleRecording), {x, y, w, 36}, o.action,
            o.action.active || o.action.label.rfind("Stop", 0) == 0 ? Style::Danger : Style::Primary);
-    y += 46;
+    y += 42;
     if (!o.detail.empty()) {
-      y += paragraph(o.detail, {x, y, w, r.bottom() - y - 40}, tone_color(o.detail_tone), kSmall, 3) + 4;
+      paragraph(o.detail, {x, y, w, lines}, tone_color(o.detail_tone), kSmall, 4);
     } else if (!o.hint.empty()) {
       text(o.hint, {x, y, w, 18}, kTextDim, kSmall);
     }
     if (o.show_open_folder) {
-      button(control(Action::OpenFolder), {x, r.bottom() - kPad - 30, 130, 30}, o.open_folder);
+      button(control(Action::OpenFolder), {x, y + lines + 6, 130, 28}, o.open_folder);
+    }
+    return h;
+  }
+
+  float destination_height(const DestinationRow& row, float inner_w) const {
+    if (row.detail.empty()) return kDestinationRowH;
+    return kDestinationRowH +
+           kLine * static_cast<float>(wrap(width_fn(kSmall, false), row.detail, inner_w, 2).size());
+  }
+
+  void broadcast_card(Rect r) {
+    card(r, "");
+    const auto& b = v_.broadcast;
+    const float x = r.x + kPad;
+    const float w = r.w - 2 * kPad;
+    text("Broadcast", {x, r.y + 10, 110, 22}, kText, 15, true);
+    badge(x + w, r.y + 11, b.status, w - 110);
+
+    float bottom = r.bottom() - 10 - 36;
+    button(control(Action::ToggleBroadcast), {x, bottom, w, 36}, b.action,
+           b.action.active ? Style::Danger : Style::Primary);
+    if (!b.hint.empty()) {
+      bottom -= 20;
+      text(b.hint, {x, bottom, w, 18}, kTextDim, kSmall);
+    }
+    bottom -= 36;
+    button(control(Action::AddDestination), {x, bottom, w, 30}, b.add);
+
+    const float top = r.y + 40;
+    float area = bottom - 8 - top;
+    if (b.rows.empty()) {
+      paragraph(b.empty_text, {x, top, w, std::max(0.0f, area)}, kTextDim, kSmall, 4);
+      return;
+    }
+
+    // Rows differ in height, so pages are filled greedily from the top.
+    const float inner_w = w - 16;
+    const auto page_end = [&](std::size_t first, float room) {
+      std::size_t end = first;
+      float used = 0;
+      while (end < b.rows.size()) {
+        const float h = destination_height(b.rows[end], inner_w) + (end > first ? 4.0f : 0.0f);
+        if (used + h > room && end > first) break;
+        used += h;
+        ++end;
+      }
+      return end;
+    };
+    const bool paged = page_end(0, area) < b.rows.size();
+    if (paged) area -= kPagerH + 4;
+    std::size_t first = 0, previous = 0;
+    std::size_t last = page_end(0, area);
+    while (b.anchor >= last && last < b.rows.size()) {
+      previous = first;
+      first = last;
+      last = page_end(first, area);
+    }
+    float y = top;
+    for (std::size_t i = first; i < last; ++i) {
+      const float h = destination_height(b.rows[i], inner_w);
+      destination_row(b.rows[i], {x, y, w, h});
+      y += h + 4;
+    }
+    if (paged) {
+      pager(Action::ScrollDestinations, {x, bottom - 8 - kPagerH, w, kPagerH}, first, last, previous,
+            b.rows.size());
     }
   }
 
-  void stream_card(Rect r) {
-    card(r, "");
-    const auto& o = v_.stream;
-    const float x = r.x + kPad;
-    const float w = r.w - 2 * kPad;
-    float y = r.y + 12;
-    text(o.title, {x, y, 140, 22}, kText, 15, true);
-    const float bw = tw(o.status.text, kSmall, true) + 26;
-    badge(x + w, y + 1, o.status, w * 0.6f);
-    if (!o.elapsed.empty()) {
-      text(o.elapsed, {x + 120, y, w - 120 - bw - 8, 22}, kText, 15, true, TextAlign::Right);
+  void destination_row(const DestinationRow& row, Rect r) {
+    fill(r, kRaised.with_alpha(110), 8);
+    const float x = r.x + 8;
+    const float w = r.w - 16;
+
+    toggle(control(Action::ToggleDestination, row.id), {x, r.y + 4, 34, 22}, row.toggle);
+    const float status_w = std::min(tw(row.status.text, kSmall, true) + 26, w * 0.55f);
+    badge(x + w, r.y + 5, row.status, w * 0.55f);
+    text(row.name, {x + 42, r.y + 4, w - 42 - status_w - 6, 22}, kText, kFont, true);
+
+    float right = x + w;
+    const float by = r.y + 28;
+    button(control(Action::EditDestination, row.id), {right - 52, by, 52, 20}, row.edit);
+    right -= 58;
+    if (row.retry) {
+      button(control(Action::RetryDestination, row.id), {right - 56, by, 56, 20}, plain(*row.retry));
+      right -= 62;
     }
-    y += 32;
-    field(control(Action::EditEndpoint), {x, y, w, 52}, v_.endpoint);
-    y += 60;
-    field(control(Action::EditKey), {x, y, w, 52}, v_.key);
-    y += 60;
-    button(control(Action::ToggleStreaming), {x, y, w, 38}, o.action,
-           o.action.label.rfind("Stop", 0) == 0 ? Style::Danger : Style::Primary);
-    y += 46;
-    if (!o.detail.empty()) {
-      paragraph(o.detail, {x, y, w, r.bottom() - y - 10}, tone_color(o.detail_tone), kSmall, 4);
-    } else if (!o.hint.empty()) {
-      text(o.hint, {x, y, w, 18}, kTextDim, kSmall);
+    const float elapsed_w = row.elapsed.empty() ? 0 : tw(row.elapsed, kSmall, true) + 6;
+    text(row.target, {x, by, right - x - elapsed_w, 20}, kTextDim, kSmall);
+    text(row.elapsed, {right - elapsed_w, by, elapsed_w, 20}, kText, kSmall, true);
+
+    if (!row.detail.empty()) {
+      paragraph(row.detail, {x, r.y + 50, w, r.h - 50}, tone_color(row.detail_tone), kSmall, 2);
     }
   }
 
@@ -416,7 +690,7 @@ class Builder {
 
   void menu() {
     const auto& m = *v_.menu;
-    const ControlId owner = control(Action::ChooseSource, static_cast<int>(m.slot));
+    const ControlId owner = control(Action::ChooseSource, m.slot);
     Rect anchor{kMargin, in_.size.h / 2, 120, 28};
     for (const auto& h : rects_) {
       if (h.id == owner) anchor = h.rect;
@@ -440,11 +714,11 @@ class Builder {
       iy += 28;
     }
     for (std::size_t i = 0; i < m.items.size(); ++i) {
-      item(control(Action::PickMenuItem, static_cast<int>(i)), {r.x + 6, iy, r.w - 12, item_h - 2},
+      item(control(Action::PickMenuItem, static_cast<std::int64_t>(i)), {r.x + 6, iy, r.w - 12, item_h - 2},
            (m.items[i].current ? "\xE2\x80\xA2 " : "") + m.items[i].label, m.items[i].current);
       iy += item_h;
     }
-    item(control(Action::PickMenuItem, static_cast<int>(m.items.size())),
+    item(control(Action::PickMenuItem, static_cast<std::int64_t>(m.items.size())),
          {r.x + 6, iy, r.w - 12, item_h - 2}, m.refresh_label, false);
   }
 
@@ -455,15 +729,69 @@ class Builder {
     add_hit(id, r);
   }
 
-  void dialog(float W, float H) {
-    const auto& d = *v_.dialog;
+  // Dims the studio and returns a centered panel that takes all input.
+  Rect modal_panel(float W, float H, float want_w, float h) {
     frame_.hits.clear();
     fill({0, 0, W, H}, {0, 0, 0, 170});
-    const float w = std::min(480.0f, W - 2 * kMargin);
-    const float h = 210;
-    const Rect r{(W - w) / 2, (H - h) / 2, w, h};
+    const float w = std::min(want_w, W - 2 * kMargin);
+    const Rect r{std::floor((W - w) / 2), std::floor((H - h) / 2), w, h};
     fill({r.x - 1, r.y - 1, r.w + 2, r.h + 2}, kBorder, kRadius + 1);
     fill(r, kSurface, kRadius);
+    return r;
+  }
+
+  void prompt(float W, float H) {
+    const auto& p = *v_.prompt;
+    const float body_h = p.body.empty() ? 0 : 44;
+    const float field_h = p.field ? 64 : 0;
+    const Rect r = modal_panel(W, H, 440, 54 + body_h + field_h + 62);
+    const float x = r.x + 20;
+    const float w = r.w - 40;
+    text(p.title, {x, r.y + 18, w, 26}, kText, 17, true);
+    float y = r.y + 52;
+    if (!p.body.empty()) {
+      paragraph(p.body, {x, y, w, 36}, kTextDim, kFont, 2);
+      y += body_h;
+    }
+    if (p.field) field(control(Action::FieldSceneName), {x, y, w, 52}, *p.field);
+    const float by = r.bottom() - 18 - 34;
+    button(control(Action::ConfirmPrompt), {r.right() - 20 - 120, by, 120, 34}, p.confirm,
+           p.destructive ? Style::Danger : Style::Primary);
+    button(control(Action::CancelPrompt), {r.right() - 20 - 120 - 10 - 110, by, 110, 34}, p.cancel);
+  }
+
+  void editor(float W, float H) {
+    const auto& e = *v_.editor;
+    const Rect r = modal_panel(W, H, 480, 414);
+    const float x = r.x + 20;
+    const float w = r.w - 40;
+    text(e.title, {x, r.y + 18, w, 26}, kText, 17, true);
+    field(control(Action::FieldDestinationName), {x, r.y + 52, w, 52}, e.name);
+    field(control(Action::FieldEndpoint), {x, r.y + 112, w, 52}, e.endpoint);
+    field(control(Action::FieldKey), {x, r.y + 172, w, 52}, e.key);
+
+    text("Canvas", {x, r.y + 232, w, 16}, kTextDim, kSmall);
+    fill({x, r.y + 250, w, 34}, kWindow, 8);
+    const float half = (w - 6) / 2;
+    for (std::size_t i = 0; i < kAllCanvases.size(); ++i) {
+      const CanvasId c = kAllCanvases[i];
+      const auto size = canvas_size(c);
+      segment(control(Action::DestinationCanvas, c),
+              {x + 3 + half * static_cast<float>(i), r.y + 253, half, 28},
+              canvas_label(c) + " " + std::to_string(size.width) + "\xC3\x97" + std::to_string(size.height),
+              e.canvas == c);
+    }
+    paragraph(e.hint, {x, r.y + 296, w, 2 * kLine}, kTextDim, kSmall, 2);
+
+    const float by = r.bottom() - 18 - 34;
+    button(control(Action::SaveDestination), {r.right() - 20 - 100, by, 100, 34}, e.save, Style::Primary);
+    button(control(Action::CancelDestination), {r.right() - 20 - 100 - 10 - 100, by, 100, 34}, e.cancel);
+    if (e.remove) button(control(Action::DeleteDestination), {x, by, 100, 34}, *e.remove, Style::Danger);
+  }
+
+  void dialog(float W, float H) {
+    const auto& d = *v_.dialog;
+    const Rect r = modal_panel(W, H, 480, 210);
     text(d.title, {r.x + 20, r.y + 18, r.w - 40, 26}, kText, 17, true);
     paragraph(d.body, {r.x + 20, r.y + 54, r.w - 40, 76}, kTextDim, kFont, 3);
     const float by = r.bottom() - 20 - 36;

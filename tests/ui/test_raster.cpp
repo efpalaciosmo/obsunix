@@ -150,10 +150,16 @@ OBSUNIX_TEST(the_studio_paints_real_text_and_the_accent_color) {
   const auto without_text = render(frame.ops, {1280, 800}, 1.0f, nullptr, nullptr);
   CHECK(with_text.rgba != without_text.rgba);  // text actually drew pixels
 
-  // The selected layout (Screen only) is accent colored; the window is dark.
+  // The active scene is accent colored; the window is dark.
   CHECK(same_rgb(with_text.pixel(2, 2), theme::kWindow));
   bool accent = false;
-  for (int x = 20; x < 300 && !accent; x += 4) accent = same_rgb(with_text.pixel(x, 22), theme::kAccent);
+  for (const auto& h : frame.hits) {
+    if (h.id.action == Action::SelectScene) {
+      accent = same_rgb(with_text.pixel(static_cast<int>(h.rect.x) + 4,
+                                        static_cast<int>(h.rect.y + h.rect.h / 2)),
+                        theme::kAccent);
+    }
+  }
   CHECK(accent);
 }
 

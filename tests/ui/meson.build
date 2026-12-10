@@ -2,7 +2,13 @@
 # compositor; the window itself is exercised with `obsunix-studio-demo --window`
 # on a real session (see src/ui/README.md).
 
-ui_test_sources = ['test_view.cpp', 'test_controller.cpp', 'test_frame.cpp']
+ui_test_sources = [
+  'test_view.cpp',
+  'test_controller.cpp',
+  'test_frame.cpp',
+  'test_layers.cpp',
+  'test_studio_scenes.cpp',
+]
 ui_test_deps = [ui_core_dep, obsunix_fixtures_dep, obsunix_test_main_dep]
 
 if ui_have_text

@@ -75,9 +75,11 @@ int run_gl_dump(const std::string& dir, const std::string& only, float scale) {
       std::printf("GL: %s\n", renderer->description().c_str());
       announced = true;
     }
-    renderer->render(rig.frame.ops, bw, bh, scale, rig.preview ? &*rig.preview : nullptr, true);
+    const VideoFrame* horizontal = rig.preview ? &*rig.preview : nullptr;
+    const VideoFrame* vertical = rig.vertical ? &*rig.vertical : nullptr;
+    renderer->render(rig.frame.ops, bw, bh, scale, horizontal, true, vertical, true);
     const Image gl = renderer->read_pixels(bw, bh);
-    const Image cpu = render(rig.frame.ops, size, scale, rig.font.get(), rig.preview ? &*rig.preview : nullptr);
+    const Image cpu = render(rig.frame.ops, size, scale, rig.font.get(), horizontal, vertical);
 
     // Mean absolute difference per channel, and the share of pixels that differ visibly.
     double sum = 0;

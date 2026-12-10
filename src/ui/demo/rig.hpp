@@ -5,6 +5,7 @@
 // and the interactive window so both show exactly what the UI does with real
 // core transitions.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <memory>
@@ -48,10 +49,74 @@ inline VideoFrame test_card(std::uint32_t w, std::uint32_t h, double t, MediaTim
   return f;
 }
 
+// Stand-in for the media engine: composes one canvas of the active scene from a
+// synthetic screen (16:9 test card) and camera (4:3 figure), each fitted inside
+// its layer box and clipped to the canvas, as the core describes layers.
+inline VideoFrame compose_canvas(const Snapshot& snap, CanvasId canvas, double t, MediaTime pts) {
+  const auto size = canvas_size(canvas);
+  const std::uint32_t w = size.width / 2, h = size.height / 2;
+  std::vector<std::byte> data(static_cast<std::size_t>(w) * h * 4);
+  for (std::size_t i = 3; i < data.size(); i += 4) data[i] = std::byte{0xFF};
+  const auto put = [&](std::uint32_t x, std::uint32_t y, std::uint32_t color) {
+    const auto o = (static_cast<std::size_t>(y) * w + x) * 4;
+    data[o + 0] = static_cast<std::byte>(color & 0xFF);
+    data[o + 1] = static_cast<std::byte>((color >> 8) & 0xFF);
+    data[o + 2] = static_cast<std::byte>((color >> 16) & 0xFF);
+  };
+  const VideoFrame screen = test_card(320, 180, t, pts);
+  const auto screen_pixel = [&](float u, float v) {
+    const auto x = std::min<std::uint32_t>(319, static_cast<std::uint32_t>(u * 320));
+    const auto y = std::min<std::uint32_t>(179, static_cast<std::uint32_t>(v * 180));
+    const auto* p = screen.storage->bytes().data() + (static_cast<std::size_t>(y) * 320 + x) * 4;
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16);
+  };
+  const auto camera_pixel = [](float u, float v) -> std::uint32_t {
+    const float head = std::hypot((u - 0.5f) * 1.333f, v - 0.4f);
+    const float body = std::hypot((u - 0.5f) * 1.333f * 0.7f, v - 1.05f);
+    if (head < 0.2f) return 0xE0B090;
+    if (body < 0.42f) return 0x3A4A6A;
+    return 0x5E5C64;
+  };
+  const Scene* scene = snap.scene.active_scene();
+  if (scene) {
+    for (const auto& layer : scene->canvas(canvas).layers) {
+      if (!layer.visible || snap.source(layer.slot).status != SourceStatus::Active) continue;
+      const float aspect = layer.slot == SourceSlot::Screen ? 16.0f / 9.0f : 4.0f / 3.0f;
+      const float bw = layer.rect.width * static_cast<float>(w);
+      const float bh = layer.rect.height * static_cast<float>(h);
+      const float fw = std::min(bw, bh * aspect), fh = fw / aspect;
+      const float fx = layer.rect.x * static_cast<float>(w) + (bw - fw) / 2;
+      const float fy = layer.rect.y * static_cast<float>(h) + (bh - fh) / 2;
+      const int x0 = std::max(0, static_cast<int>(std::lround(fx)));
+      const int y0 = std::max(0, static_cast<int>(std::lround(fy)));
+      const int x1 = std::min(static_cast<int>(w), static_cast<int>(std::lround(fx + fw)));
+      const int y1 = std::min(static_cast<int>(h), static_cast<int>(std::lround(fy + fh)));
+      for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+          const float u = std::clamp((static_cast<float>(x) + 0.5f - fx) / fw, 0.0f, 1.0f);
+          const float v = std::clamp((static_cast<float>(y) + 0.5f - fy) / fh, 0.0f, 1.0f);
+          put(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y),
+              layer.slot == SourceSlot::Screen ? screen_pixel(u, v) : camera_pixel(u, v));
+        }
+      }
+    }
+  }
+  VideoFrame f;
+  f.width = w;
+  f.height = h;
+  f.format = PixelFormat::Bgra8;
+  f.pts = pts;
+  f.planes[0] = {0, w * 4};
+  f.storage = std::make_shared<MemoryFrameStorage>(std::move(data));
+  return f;
+}
+
 struct Rig {
   FakeBackends fakes;
   Core core;
   PreviewMailbox mailbox;
+  PreviewMailbox vertical_mailbox;
   StudioController ctl;
   FixedMetrics fixed;
   std::unique_ptr<Font> font;
@@ -59,6 +124,7 @@ struct Rig {
   float scale = 1.0f;
   Frame frame;
   std::optional<VideoFrame> preview;
+  std::optional<VideoFrame> vertical;
 
   explicit Rig(StudioHooks hooks = {})
       : core(fakes.adapters(), fakes.clock),
@@ -111,11 +177,19 @@ struct Rig {
     fakes.recording.started(fakes.recording.last_session());
     pump();
   }
-  void go_live(const char* endpoint = "rtmps://live.example.com/app", const char* key = "demo-key") {
-    core.submit(SetDestination{endpoint, key});
-    core.submit(StartStreaming{});
+  DestinationId add_destination(const char* name, const char* endpoint = "rtmps://live.example.com/app",
+                                CanvasId canvas = CanvasId::Horizontal, const char* key = "demo-key") {
+    core.submit(AddDestination{name, endpoint, key, canvas});
     pump();
-    fakes.streaming.live(fakes.streaming.last_session());
+    return ctl.snapshot().destinations.back().id;
+  }
+  SessionId session_of(DestinationId id) const { return ctl.snapshot().destination(id)->session; }
+  // One destination, broadcasting and accepted.
+  void go_live() {
+    const auto id = add_destination("Twitch");
+    core.submit(StartBroadcast{});
+    pump();
+    fakes.streaming.live(session_of(id));
     pump();
   }
   void advance(std::chrono::seconds s) {
@@ -123,25 +197,42 @@ struct Rig {
     ctl.tick();
   }
 
-  // Newest preview frame, or null.
+  // Newest preview frames, or null.
   const VideoFrame* current_preview() {
     if (auto f = mailbox.take()) preview = std::move(*f);
+    if (auto f = vertical_mailbox.take()) vertical = std::move(*f);
     return preview ? &*preview : nullptr;
   }
   void feed_preview(double t) {
-    mailbox.publish(test_card(640, 360, t, std::chrono::duration_cast<MediaTime>(
-                                               std::chrono::duration<double>(t))));
+    const auto pts = std::chrono::duration_cast<MediaTime>(std::chrono::duration<double>(t));
+    mailbox.publish(compose_canvas(ctl.snapshot(), CanvasId::Horizontal, t, pts));
+    vertical_mailbox.publish(compose_canvas(ctl.snapshot(), CanvasId::Vertical, t, pts));
   }
 
   void layout() {
     const auto view = ctl.view();
-    frame = build_frame({view, size, scale, metrics(), ctl.focus(), ctl.hover(), preview.has_value()});
+    frame = build_frame({view, size, scale, metrics(), ctl.focus(), ctl.hover(), preview.has_value(),
+                         vertical.has_value()});
     ctl.set_hits(frame.hits);
+  }
+
+  // Click a control of the frame as it stands.
+  void click(ControlId id) {
+    layout();
+    for (const auto& h : frame.hits) {
+      if (h.id == id) {
+        ctl.pointer_press(h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2);
+        ctl.pointer_release(h.rect.x + h.rect.w / 2, h.rect.y + h.rect.h / 2);
+        break;
+      }
+    }
+    pump();
   }
 
   Image paint() {
     layout();
-    return render(frame.ops, size, scale, font.get(), preview ? &*preview : nullptr);
+    return render(frame.ops, size, scale, font.get(), preview ? &*preview : nullptr,
+                  vertical ? &*vertical : nullptr);
   }
 };
 
