@@ -37,6 +37,9 @@ void ensure_gst() {
     // The plugin's debug output includes the publish name and AMF commands.
     gst_debug_set_threshold_for_name("rtmp*", GST_LEVEL_NONE);
     gst_debug_set_threshold_for_name("amf*", GST_LEVEL_NONE);
+    // GStreamer logs the text of every posted error here, and rtmp2sink's text
+    // quotes the server's reply, which can repeat the publish name.
+    gst_debug_set_threshold_for_name("GST_ERROR_SYSTEM", GST_LEVEL_NONE);
   });
 }
 
