@@ -2,7 +2,7 @@
 // encoding, or output backends.
 //
 //   obsunix-studio-demo --list
-//   obsunix-studio-demo --dump DIR [--scale N] [--only NAME]   PNG per state
+//   obsunix-studio-demo --dump DIR [--scale N] [--size WxH] [--only NAME]   PNG per state
 //   obsunix-studio-demo --window [--deny-screen]               interactive (Wayland)
 
 #include <cstdio>
@@ -43,13 +43,68 @@ void base_scene(Rig& r) {
   r.ctl.set_mic_level(0.55f);
 }
 
+// "Empezamos pronto" (camera only) and "En directo" (screen with the camera on
+// a corner, and stacked on the vertical canvas). Returns the second id.
+SceneId two_scenes(Rig& r) {
+  const auto first = r.ctl.snapshot().scene.active;
+  r.core.submit(RenameScene{first, "Empezamos pronto"});
+  r.core.submit(SetLayout{Layout::CameraOnly});
+  r.core.submit(DuplicateScene{first, "En directo"});
+  r.pump();
+  const auto live = r.ctl.snapshot().scene.active;
+  r.core.submit(SetLayout{Layout::ScreenWithCameraOverlay});
+  r.core.submit(SetLayer{live, CanvasId::Vertical, SourceSlot::Screen, {0.0f, 0.06f, 1.0f, 0.34f}, true});
+  r.core.submit(SetLayer{live, CanvasId::Vertical, SourceSlot::Camera, {-0.15f, 0.45f, 1.3f, 0.5f}, true});
+  r.pump();
+  return live;
+}
+
+// Three destinations: one live, one reconnecting, one rejected.
+void three_destinations(Rig& r) {
+  const auto a = r.add_destination("Twitch", "rtmps://live.twitch.example/app");
+  const auto b = r.add_destination("YouTube", "rtmp://a.rtmp.youtube.example/live2");
+  const auto c = r.add_destination("TikTok", "rtmps://push.tiktok.example:443/stage", CanvasId::Vertical);
+  r.core.submit(StartBroadcast{});
+  r.pump();
+  r.fakes.streaming.live(r.session_of(a));
+  r.fakes.streaming.live(r.session_of(b));
+  r.fakes.streaming.fail(r.session_of(c),
+                         {ErrorKind::OutputFailed, "The destination rejected the stream key."});
+  r.pump();
+  r.advance(std::chrono::seconds(125));
+  r.core.stream_events().reconnecting(
+      r.session_of(b), {ErrorKind::OutputFailed, "The connection was lost. Trying again."});
+  r.pump();
+}
+
 std::vector<Scenario> scenarios() {
   return {
-      {"idle", "nothing selected; empty preview points at Sources", [](Rig&) {}},
-      {"previewing", "window + camera + mic, overlay layout, nothing running",
+      {"idle", "nothing selected; layer boxes without a picture",
+       [](Rig&) {}},
+      {"previewing", "window + camera + mic, screen + camera preset, nothing running",
        [](Rig& r) {
          base_scene(r);
          r.feed_preview(1.0);
+       }},
+      {"scenes", "two saved scenes with different compositions",
+       [](Rig& r) {
+         base_scene(r);
+         two_scenes(r);
+         r.feed_preview(1.5);
+       }},
+      {"vertical-editing", "editing the vertical canvas, camera selected",
+       [](Rig& r) {
+         base_scene(r);
+         two_scenes(r);
+         r.click(control(Action::EditCanvas, CanvasId::Vertical));
+         r.click(control(Action::SelectLayer, SourceSlot::Camera));
+         r.feed_preview(1.5);
+       }},
+      {"boxes-only", "sources active but no preview frames: the editor shows the boxes",
+       [](Rig& r) {
+         base_scene(r);
+         two_scenes(r);
+         r.click(control(Action::SelectLayer, SourceSlot::Camera));
        }},
       {"recording", "recording with elapsed time",
        [](Rig& r) {
@@ -58,7 +113,7 @@ std::vector<Scenario> scenarios() {
          r.advance(std::chrono::seconds(83));
          r.feed_preview(2.0);
        }},
-      {"live", "streaming, key masked",
+      {"live", "broadcasting to one destination",
        [](Rig& r) {
          base_scene(r);
          r.go_live();
@@ -75,11 +130,64 @@ std::vector<Scenario> scenarios() {
          r.ctl.set_mic_level(0.95f);
          r.feed_preview(4.0);
        }},
-      {"connecting", "stream connecting: pending, still stoppable",
+      {"destinations", "three destinations: live, reconnecting, failed",
        [](Rig& r) {
          base_scene(r);
-         r.core.submit(SetDestination{"rtmps://live.example.com/app", "demo-key"});
-         r.core.submit(StartStreaming{});
+         two_scenes(r);
+         r.start_recording();
+         three_destinations(r);
+         r.feed_preview(4.0);
+       }},
+      {"connecting", "destination connecting: pending, still stoppable",
+       [](Rig& r) {
+         base_scene(r);
+         r.add_destination("Twitch");
+         r.core.submit(StartBroadcast{});
+         r.pump();
+         r.feed_preview(5.0);
+       }},
+      {"destination-editor", "editing a destination: the stored key is never shown",
+       [](Rig& r) {
+         base_scene(r);
+         const auto id = r.add_destination("YouTube", "rtmp://a.rtmp.youtube.example/live2");
+         r.click(control(Action::EditDestination, id));
+         r.feed_preview(5.0);
+       }},
+      {"destination-add", "adding a destination with a typed key shown as bullets",
+       [](Rig& r) {
+         base_scene(r);
+         r.click(control(Action::AddDestination));
+         r.ctl.text_input("TikTok");
+         r.ctl.key_press({Key::Tab});
+         r.ctl.text_input("rtmps://push.tiktok.example/stage");
+         r.ctl.key_press({Key::Tab});
+         r.ctl.text_input("not-a-real-key");
+         r.click(control(Action::DestinationCanvas, CanvasId::Vertical));
+         r.ctl.key_press({Key::Tab, true});
+         r.feed_preview(5.0);
+       }},
+      {"scene-prompt", "naming a new scene",
+       [](Rig& r) {
+         base_scene(r);
+         r.click(control(Action::NewScene));
+         r.ctl.text_input("Pausa");
+         r.feed_preview(5.0);
+       }},
+      {"scene-remove", "confirming a scene removal while recording",
+       [](Rig& r) {
+         base_scene(r);
+         two_scenes(r);
+         r.start_recording();
+         r.click(control(Action::RemoveScene));
+         r.feed_preview(5.0);
+       }},
+      {"many", "lists longer than their cards are paged",
+       [](Rig& r) {
+         base_scene(r);
+         for (int i = 2; i <= 14; ++i) {
+           r.core.submit(CreateScene{"Scene " + std::to_string(i)});
+         }
+         for (int i = 1; i <= 8; ++i) r.add_destination(("Destination " + std::to_string(i)).c_str());
          r.pump();
          r.feed_preview(5.0);
        }},
@@ -101,19 +209,6 @@ std::vector<Scenario> scenarios() {
          r.pump();
          r.feed_preview(5.0);
        }},
-      {"stream-failed", "stream error beside the destination, recording still running",
-       [](Rig& r) {
-         base_scene(r);
-         r.start_recording();
-         r.advance(std::chrono::seconds(300));
-         r.core.submit(SetDestination{"rtmps://live.example.com/app", "demo-key"});
-         r.core.submit(StartStreaming{});
-         r.pump();
-         r.fakes.streaming.fail(r.fakes.streaming.last_session(),
-                                {ErrorKind::OutputFailed, "The destination rejected the connection."});
-         r.pump();
-         r.feed_preview(6.0);
-       }},
       {"recording-failed", "unwritable location with a partial file",
        [](Rig& r) {
          base_scene(r);
@@ -122,6 +217,7 @@ std::vector<Scenario> scenarios() {
                                 {ErrorKind::OutputFailed, "No space left on the device."},
                                 std::filesystem::path("/mnt/full/recording-1.mkv.part"));
          r.pump();
+         three_destinations(r);
          r.feed_preview(6.0);
        }},
       {"window-closed", "shared window ended while the camera stays visible",
@@ -139,17 +235,7 @@ std::vector<Scenario> scenarios() {
          r.pump();
        }},
       {"camera-menu", "device menu from Choose camera",
-       [](Rig& r) {
-         r.layout();
-         const auto id = control(Action::ChooseSource, static_cast<int>(SourceSlot::Camera));
-         for (const auto& h : r.frame.hits) {
-           if (h.id == id) {
-             r.ctl.pointer_press(h.rect.x + 4, h.rect.y + 4);
-             r.ctl.pointer_release(h.rect.x + 4, h.rect.y + 4);
-           }
-         }
-         r.pump();
-       }},
+       [](Rig& r) { r.click(control(Action::ChooseSource, SourceSlot::Camera)); }},
       {"close-dialog", "closing with a recording active",
        [](Rig& r) {
          base_scene(r);
@@ -161,21 +247,13 @@ std::vector<Scenario> scenarios() {
        [](Rig& r) {
          r.core.submit(SetRecordingLocation{"/home/me/Videos"});
          r.pump();
-         r.layout();
-         for (const auto& h : r.frame.hits) {
-           if (h.id == control(Action::ToggleRecording)) {
-             r.ctl.pointer_press(h.rect.x + 4, h.rect.y + 4);
-             r.ctl.pointer_release(h.rect.x + 4, h.rect.y + 4);
-           }
-         }
-         r.pump();
+         r.click(control(Action::ToggleRecording));
        }},
-      {"keyboard-focus", "Tab focus ring on the Go live button",
+      {"keyboard-focus", "Tab focus ring on the horizontal canvas",
        [](Rig& r) {
          base_scene(r);
-         for (int i = 0; i < 40 && r.ctl.focus() != control(Action::ToggleStreaming); ++i) {
-           r.ctl.key_press({Key::Tab});
-         }
+         const auto target = control(Action::Canvas, CanvasId::Horizontal);
+         for (int i = 0; i < 80 && r.ctl.focus() != target; ++i) r.ctl.key_press({Key::Tab});
          r.feed_preview(9.0);
        }},
   };
@@ -194,7 +272,7 @@ namespace {
 int usage() {
   std::fprintf(stderr,
                "usage: obsunix-studio-demo --list\n"
-               "       obsunix-studio-demo --dump DIR [--scale N] [--only NAME]\n"
+               "       obsunix-studio-demo --dump DIR [--scale N] [--size WxH] [--only NAME]\n"
                "       obsunix-studio-demo --window [--deny-screen]\n"
                "       obsunix-studio-demo --gl-dump DIR [--scale N] [--only NAME]   offscreen GLES check\n");
   return 2;
@@ -205,6 +283,7 @@ int usage() {
 int main(int argc, char** argv) {
   std::string dump_dir, only, gl_dir;
   float scale = 1.0f;
+  Size size{1280, 800};
   bool list = false, window = false, deny_screen = false;
   for (int i = 1; i < argc; ++i) {
     const std::string a = argv[i];
@@ -214,6 +293,12 @@ int main(int argc, char** argv) {
     else if (a == "--dump" && i + 1 < argc) dump_dir = argv[++i];
     else if (a == "--gl-dump" && i + 1 < argc) gl_dir = argv[++i];
     else if (a == "--scale" && i + 1 < argc) scale = std::strtof(argv[++i], nullptr);
+    else if (a == "--size" && i + 1 < argc) {
+      char* rest = nullptr;
+      size.w = std::strtof(argv[++i], &rest);
+      size.h = *rest == 'x' ? std::strtof(rest + 1, nullptr) : 0;
+      if (size.w < 1 || size.h < 1) return usage();
+    }
     else if (a == "--only" && i + 1 < argc) only = argv[++i];
     else return usage();
   }
@@ -231,6 +316,7 @@ int main(int argc, char** argv) {
       Rig rig;
       if (!rig.font) std::fprintf(stderr, "warning: no font found; text will be missing\n");
       rig.scale = scale;
+      rig.size = size;
       s.setup(rig);
       rig.ctl.tick();
       rig.current_preview();

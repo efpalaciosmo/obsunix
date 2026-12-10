@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "draw.hpp"
@@ -18,35 +19,74 @@ namespace obsunix::ui {
 
 enum class Tone : std::uint8_t { Neutral, Accent, Good, Warn, Bad };
 
-// What a control does. `arg` carries the layout, slot, or menu index.
+// What a control does. `arg` carries the layout, slot, canvas, scene id,
+// destination id, or list index, as noted.
 enum class Action : std::uint8_t {
   None,
-  SetLayout,        // arg: Layout
-  ChooseSource,     // arg: SourceSlot (screen: portal picker; others: device menu)
-  RemoveSource,     // arg: SourceSlot (also cancels a pending open)
-  PickMenuItem,     // arg: index into the open device menu (== item count: refresh)
+  // scenes
+  SelectScene,   // arg: SceneId
+  NewScene,
+  DuplicateScene,
+  RenameScene,
+  RemoveScene,
+  ScrollScenes,  // arg: index of a scene to show
+  // layers of the canvas being edited
+  EditCanvas,   // arg: CanvasId (the switch in the layer panel)
+  Canvas,       // arg: CanvasId (the preview: drag, or arrow keys when focused)
+  ToggleLayer,  // arg: SourceSlot
+  SelectLayer,  // arg: SourceSlot
+  SwapLayers,   // arg: SourceSlot (raise it, or lower it if it is on top)
+  FillLayer,    // the selected layer
+  SetLayout,    // arg: Layout (preset for both canvases of the active scene)
+  // sources and audio
+  ChooseSource,  // arg: SourceSlot (screen: portal picker; others: device menu)
+  RemoveSource,  // arg: SourceSlot (also cancels a pending open)
+  PickMenuItem,  // arg: index into the open device menu (== item count: refresh)
   CloseMenu,
   ToggleMute,
-  MicGain,          // slider
-  EditLocation,     // text fields
-  EditEndpoint,
-  EditKey,
-  ToggleRecording,  // start, or stop while starting/recording
-  ToggleStreaming,  // go live, or stop while connecting/live
+  MicGain,  // slider
+  // recording
+  EditLocation,  // text field
+  ToggleRecording,
   ChooseRecordingFolder,
   OpenFolder,
+  // destinations and the broadcast
+  ToggleDestination,   // arg: DestinationId
+  RetryDestination,    // arg: DestinationId
+  EditDestination,     // arg: DestinationId
+  AddDestination,
+  ScrollDestinations,  // arg: index of a destination to show
+  ToggleBroadcast,
+  // scene prompt
+  FieldSceneName,
+  ConfirmPrompt,
+  CancelPrompt,
+  // destination editor
+  FieldDestinationName,
+  FieldEndpoint,
+  FieldKey,
+  DestinationCanvas,  // arg: CanvasId
+  SaveDestination,
+  DeleteDestination,
+  CancelDestination,
+  // other
   DismissNotice,
-  KeepOpen,         // close dialog
+  KeepOpen,  // close dialog
   StopOutputsAndClose,
 };
 
 struct ControlId {
   Action action = Action::None;
-  int arg = 0;
+  std::int64_t arg = 0;
   bool operator==(const ControlId&) const = default;
 };
 
-constexpr ControlId control(Action a, int arg = 0) { return {a, arg}; }
+constexpr ControlId control(Action a, std::int64_t arg = 0) { return {a, arg}; }
+constexpr ControlId control(Action a, SourceSlot slot) { return {a, static_cast<std::int64_t>(slot)}; }
+constexpr ControlId control(Action a, CanvasId canvas) { return {a, static_cast<std::int64_t>(canvas)}; }
+constexpr ControlId control(Action a, Layout layout) { return {a, static_cast<std::int64_t>(layout)}; }
+constexpr ControlId control(Action a, SceneId id) { return {a, static_cast<std::int64_t>(id.value)}; }
+constexpr ControlId control(Action a, DestinationId id) { return {a, static_cast<std::int64_t>(id.value)}; }
 
 // A control's place in the most recently built frame.
 struct Hit {
@@ -70,8 +110,66 @@ struct Button {
 struct LayoutOption {
   Layout layout = Layout::ScreenOnly;
   std::string label;
-  bool selected = false;  // confirmed by core state
+  bool selected = false;  // both canvases of the active scene are exactly this preset
   bool pending = false;   // requested, not yet confirmed
+};
+
+struct SceneRow {
+  SceneId id;
+  std::string name;
+  bool active = false;   // confirmed by core state
+  bool pending = false;  // switch requested
+};
+
+struct ScenesView {
+  std::vector<SceneRow> rows;
+  std::size_t anchor = 0;  // a row that must be on screen when the list is paged
+  Button create;
+  Button duplicate;
+  Button rename;
+  Button remove;
+};
+
+// One video source on one canvas of the active scene.
+struct LayerView {
+  SourceSlot slot = SourceSlot::Screen;
+  std::string name;
+  LayerRect rect;  // the unconfirmed geometry while it is being edited
+  bool visible = true;
+  bool selected = false;
+  bool pending = false;        // geometry or visibility not yet confirmed
+  bool source_active = false;  // the capture delivers a picture
+  std::string note;            // why it has no picture, for the placeholder
+};
+
+struct CanvasView {
+  CanvasId id = CanvasId::Horizontal;
+  std::string title;
+  bool editing = false;
+  bool has_video = false;          // a visible layer has an active source
+  std::array<LayerView, 2> layers;  // bottom first
+  std::vector<Badge> uses;          // outputs that show this canvas right now
+  std::string caption;              // what viewers of this canvas see
+  std::string empty_title;
+  std::string empty_detail;
+};
+
+// The layer panel; it lists the canvas being edited, top layer first.
+struct LayerRow {
+  SourceSlot slot = SourceSlot::Screen;
+  std::string name;
+  bool selected = false;
+  Button toggle;  // shown or hidden
+  Button swap;    // raise or lower
+  bool raises = false;
+};
+
+struct LayerPanelView {
+  CanvasId canvas = CanvasId::Horizontal;
+  std::array<LayerRow, 2> rows;
+  std::string position;  // of the selected layer
+  std::string size;
+  Button fill;
 };
 
 struct SourceRow {
@@ -119,11 +217,49 @@ struct OutputView {
   bool show_open_folder = false;
 };
 
-struct PreviewView {
-  bool has_video = false;  // the selected layout shows at least one source
-  std::string caption;     // what viewers will see
-  std::string empty_title;
-  std::string empty_detail;
+struct DestinationRow {
+  DestinationId id;
+  std::string name;
+  Badge status;
+  std::string target;   // canvas and server; never the key
+  std::string elapsed;  // time live
+  std::string detail;   // failure or reconnection reason
+  Tone detail_tone = Tone::Neutral;
+  Button toggle;  // takes part in the broadcast
+  Button edit;
+  std::optional<Button> retry;
+};
+
+struct BroadcastView {
+  Badge status;
+  std::vector<DestinationRow> rows;
+  std::size_t anchor = 0;
+  std::string empty_text;
+  Button add;
+  Button action;  // start or stop the broadcast
+  std::string hint;
+};
+
+// A modal question about a scene: a name, or a removal to confirm.
+struct PromptView {
+  std::string title;
+  std::string body;
+  std::optional<FieldView> field;
+  Button confirm;
+  Button cancel;
+  bool destructive = false;
+};
+
+struct EditorView {
+  std::string title;
+  FieldView name;
+  FieldView endpoint;
+  FieldView key;
+  CanvasId canvas = CanvasId::Horizontal;
+  std::string hint;
+  Button save;
+  Button cancel;
+  std::optional<Button> remove;  // only for an existing destination
 };
 
 struct Notice {
@@ -153,21 +289,26 @@ struct DialogView {
 };
 
 struct StudioView {
-  PreviewView preview;
+  ScenesView scenes;
+  std::array<CanvasView, 2> canvases;  // indexed by canvas_index()
+  LayerPanelView layers;
   std::array<LayoutOption, 3> layouts;
   SourceRow screen;
   SourceRow camera;
   MicView mic;
   FieldView location;
-  FieldView endpoint;
-  FieldView key;
   OutputView recording;
-  OutputView stream;
-  Badge session;                  // overall status in the bottom bar
-  std::string session_detail;     // right side of the bottom bar
+  BroadcastView broadcast;
+  Badge session;               // overall status in the bottom bar
+  std::string session_detail;  // right side of the bottom bar
   std::optional<Notice> notice;
+  // At most one of these is set; it takes all input.
   std::optional<MenuView> menu;
+  std::optional<PromptView> prompt;
+  std::optional<EditorView> editor;
   std::optional<DialogView> dialog;
+
+  bool modal() const { return menu || prompt || editor || dialog; }
 };
 
 // ---- UI-local state the view depends on ------------------------------------
@@ -175,14 +316,19 @@ struct StudioView {
 // Commands the UI has submitted whose outcome has not been settled yet.
 struct PendingFlags {
   std::optional<Layout> layout;
+  std::optional<SceneId> scene;
+  bool scene_list = false;  // create, duplicate, rename, or remove
+  std::array<bool, 3> layer_toggle{};
+  bool layer_order = false;
   bool mute = false;
   bool gain = false;
   std::array<bool, 3> select{};
   std::array<bool, 3> remove{};
   bool recording_start = false;
   bool recording_stop = false;
-  bool stream_start = false;
-  bool stream_stop = false;
+  std::vector<std::uint64_t> destinations;  // DestinationId values
+  bool destination_add = false;
+  bool broadcast = false;
 };
 
 struct FieldState {
@@ -191,11 +337,41 @@ struct FieldState {
   bool dirty = false;      // edited since last synchronized with core state
 };
 
+// A layer as the user is putting it, until the core has it.
+struct LayerEdit {
+  SceneId scene;
+  CanvasId canvas = CanvasId::Horizontal;
+  SourceSlot slot = SourceSlot::Screen;
+  LayerRect rect;
+  bool visible = true;
+  bool operator==(const LayerEdit&) const = default;
+};
+
+struct ScenePrompt {
+  enum class Kind : std::uint8_t { New, Duplicate, Rename, Remove };
+  Kind kind = Kind::New;
+  SceneId scene;  // the subject of Duplicate, Rename, and Remove
+  FieldState name;
+};
+
+struct DestinationEditor {
+  DestinationId id;  // none: a new destination
+  FieldState name;
+  FieldState endpoint;
+  FieldState key;  // the typed key; never rendered, only its length is
+  CanvasId canvas = CanvasId::Horizontal;
+};
+
 struct LocalUi {
   PendingFlags pending;
   FieldState location;
-  FieldState endpoint;
-  FieldState key;  // the typed key; never rendered, only its length is
+  CanvasId canvas = CanvasId::Horizontal;  // being edited
+  std::optional<SourceSlot> layer;         // chosen layer; unset: the top visible one
+  std::optional<LayerEdit> layer_edit;
+  std::size_t scene_anchor = 0;
+  std::size_t destination_anchor = 0;
+  std::optional<ScenePrompt> prompt;
+  std::optional<DestinationEditor> editor;
   std::optional<float> gain_drag;
   std::optional<SourceSlot> menu;
   std::array<std::vector<SourceDescriptor>, 3> devices;
@@ -212,12 +388,25 @@ struct LocalUi {
 
 StudioView build_view(const Snapshot& snapshot, const LocalUi& ui);
 
-// Controls that take keyboard focus, in Tab order, for the view as it stands:
-// a dialog is modal, an open menu captures focus, otherwise the main workspace.
+// Controls that take keyboard focus, in Tab order, for the view as it stands: a
+// dialog, editor, prompt, or menu captures focus, otherwise the workspace.
 std::vector<ControlId> focus_order(const StudioView& view);
+
+// The layer keyboard and pointer editing apply to on the canvas being edited.
+SourceSlot selected_layer(const Snapshot& snapshot, const LocalUi& ui);
+
+// Names offered when the user leaves the field empty.
+std::string default_scene_name(const Snapshot& snapshot, const ScenePrompt& prompt);
+std::string default_destination_name(const Snapshot& snapshot);
+
+// The server name (and port) of a URL, safe to leave on screen: the path, the
+// query, and any user information are dropped because services put keys there.
+std::string public_endpoint(std::string_view endpoint);
 
 // "mm:ss" or "h:mm:ss".
 std::string format_elapsed(MediaTime elapsed);
 std::string layout_label(Layout layout);
+std::string canvas_label(CanvasId canvas);
+std::string source_label(SourceSlot slot);
 
 }  // namespace obsunix::ui

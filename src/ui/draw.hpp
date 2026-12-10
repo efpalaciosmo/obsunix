@@ -83,9 +83,11 @@ struct Text {
   TextAlign align = TextAlign::Left;
 };
 
-// Where the newest preview frame is shown (letterboxed inside `box`).
+// Where the newest preview frame is shown (letterboxed inside `box`). `source`
+// picks the picture: 0 the horizontal canvas, 1 the vertical one.
 struct PreviewSurface {
   Rect box;
+  int source = 0;
 };
 
 using DrawOp = std::variant<FillRect, StrokeRect, Text, PreviewSurface>;

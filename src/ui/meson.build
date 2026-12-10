@@ -18,6 +18,7 @@ ui_inc = include_directories('.')
 ui_core_lib = static_library(
   'obsunix-ui-core',
   'text.cpp',
+  'layers.cpp',
   'model.cpp',
   'controller.cpp',
   'frame.cpp',

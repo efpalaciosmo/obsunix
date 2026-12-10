@@ -33,17 +33,19 @@ Snapshot active_screen(ShareKind kind, std::string label = "HDMI-A-1") {
 
 OBSUNIX_TEST(idle_studio_points_the_user_at_sources) {
   const auto v = build_view(Snapshot{}, LocalUi{});
-  CHECK(!v.preview.has_video);
-  CHECK_EQ(v.preview.empty_title, "Nothing to show yet");
+  CHECK(!v.canvases[0].has_video);
+  CHECK_EQ(v.canvases[0].empty_title, "Nothing to show yet");
   CHECK_EQ(v.screen.status.text, "Not selected");
   CHECK_EQ(v.camera.status.text, "Not selected");
   CHECK_EQ(v.mic.device.status.text, "Not selected");
   CHECK(!v.screen.remove.enabled);
   CHECK_EQ(v.session.text, "Idle");
   CHECK_EQ(v.recording.status.text, "Ready");
-  CHECK_EQ(v.stream.status.text, "Not live");
+  CHECK_EQ(v.broadcast.status.text, "Not live");
   CHECK_EQ(v.recording.action.label, "Start recording");
-  CHECK_EQ(v.stream.action.label, "Go live");
+  CHECK_EQ(v.broadcast.action.label, "Start broadcast");
+  CHECK(!v.broadcast.action.enabled);  // no destination yet
+  CHECK(!v.broadcast.hint.empty());
   CHECK(!v.recording.hint.empty());  // no video source yet
 }
 
@@ -54,7 +56,7 @@ OBSUNIX_TEST(display_and_window_shares_are_told_apart) {
            "Sharing a window");
   const auto v = build_view(active_screen(ShareKind::Window, "Terminal"), {});
   CHECK_EQ(v.screen.name, "Terminal");
-  CHECK(v.preview.has_video);
+  CHECK(v.canvases[0].has_video);
   CHECK_EQ(v.session.text, "Previewing");
 }
 
@@ -71,8 +73,8 @@ OBSUNIX_TEST(lost_window_keeps_the_camera_visible_and_says_sharing_ended) {
   const auto v = build_view(s, {});
   CHECK_EQ(v.screen.status.text, "Sharing ended");
   CHECK_EQ(v.screen.detail, "The shared window was closed");
-  CHECK(v.preview.has_video);
-  CHECK_EQ(v.preview.caption, "Viewers see the camera (screen unavailable)");
+  CHECK(v.canvases[0].has_video);
+  CHECK_EQ(v.canvases[0].caption, "Viewers see the camera (screen unavailable)");
   CHECK_EQ(v.screen.choose.label, "Share screen or window\xE2\x80\xA6");  // offers to select again
 }
 
@@ -80,8 +82,8 @@ OBSUNIX_TEST(single_source_layouts_show_only_their_source) {
   auto s = active_screen(ShareKind::Display);
   s.scene.layout = Layout::CameraOnly;
   const auto v = build_view(s, {});
-  CHECK(!v.preview.has_video);
-  CHECK_EQ(v.preview.empty_title, "No camera in the scene");
+  CHECK(!v.canvases[0].has_video);
+  CHECK_EQ(v.canvases[0].empty_title, "No camera in the scene");
 }
 
 OBSUNIX_TEST(denial_and_cancellation_are_distinguished) {
@@ -152,46 +154,99 @@ OBSUNIX_TEST(failed_recording_marks_a_partial_file_as_incomplete) {
   CHECK(v.session.text.find("Needs attention") != std::string::npos);
 }
 
-OBSUNIX_TEST(stream_states_and_independent_status) {
+namespace {
+
+DestinationState destination(std::uint64_t id, std::string name, StreamPhase phase,
+                             CanvasId canvas = CanvasId::Horizontal) {
+  DestinationState d;
+  d.id = DestinationId{id};
+  d.name = std::move(name);
+  d.phase = phase;
+  d.canvas = canvas;
+  d.destination = {"rtmps://live.example.com/app", true, "********"};
+  return d;
+}
+
+}  // namespace
+
+OBSUNIX_TEST(destination_states_and_independent_status) {
   Snapshot s = active_screen(ShareKind::Display);
   LocalUi ui;
   ui.now = std::chrono::seconds(12);
-
-  s.stream.phase = StreamPhase::Connecting;
+  s.broadcasting = true;
+  s.destinations = {destination(1, "A", StreamPhase::Connecting)};
   auto v = build_view(s, ui);
-  CHECK_EQ(v.stream.status.text, "Connecting\xE2\x80\xA6");
-  CHECK_EQ(v.stream.action.label, "Stop");  // stoppable while connecting
-  CHECK(v.stream.action.enabled);
+  CHECK_EQ(v.broadcast.rows[0].status.text, "Connecting\xE2\x80\xA6");
+  CHECK_EQ(v.broadcast.action.label, "Stop broadcast");  // stoppable while connecting
+  CHECK(v.broadcast.action.enabled);
+  CHECK(!v.broadcast.rows[0].edit.enabled);  // busy destinations are not edited
 
-  s.stream.phase = StreamPhase::Live;
-  s.stream.since = std::chrono::seconds(2);
+  s.destinations[0].phase = StreamPhase::Live;
+  s.destinations[0].since = std::chrono::seconds(2);
+  s.destinations.push_back(destination(2, "B", StreamPhase::Reconnecting, CanvasId::Vertical));
+  s.destinations[1].reason = Reason{ErrorKind::OutputFailed, "The connection dropped"};
   s.recording.phase = RecordingPhase::Recording;
   v = build_view(s, ui);
-  CHECK_EQ(v.stream.elapsed, "00:10");
-  CHECK_EQ(v.session.text, "Live and recording");
+  CHECK_EQ(v.broadcast.rows[0].elapsed, "00:10");
+  CHECK_EQ(v.broadcast.rows[1].status.text, "Reconnecting\xE2\x80\xA6");
+  CHECK_EQ(v.broadcast.rows[1].detail, "The connection dropped");
+  CHECK(v.broadcast.rows[1].target.starts_with("9:16"));
+  CHECK_EQ(v.broadcast.status.text, "1 of 2 live");
+  CHECK_EQ(v.session.text, "Live and recording  \xE2\x80\xA2  Reconnecting");
+  CHECK_EQ(v.canvases[0].uses.size(), 2u);  // recorded and live
+  CHECK(v.canvases[1].uses.empty());        // vertical is reconnecting, not live
 
-  // A stream failure is shown beside the destination while the recording indicator stays.
-  s.stream.phase = StreamPhase::Failed;
-  s.stream.reason = Reason{ErrorKind::OutputFailed, "The connection dropped"};
+  // A failure is shown beside its destination while the recording indicator stays.
+  s.destinations[1].phase = StreamPhase::Failed;
+  s.destinations[1].reason = Reason{ErrorKind::OutputFailed, "Rejected"};
   v = build_view(s, ui);
-  CHECK_EQ(v.stream.detail, "The connection dropped");
+  CHECK_EQ(v.broadcast.rows[1].detail, "Rejected");
+  CHECK(v.broadcast.rows[1].retry.has_value());
+  CHECK(v.broadcast.rows[1].edit.enabled);
   CHECK_EQ(v.recording.status.text, "Recording");
   CHECK_EQ(v.recording.action.label, "Stop recording");
 }
 
-OBSUNIX_TEST(stream_key_is_never_part_of_the_view) {
+OBSUNIX_TEST(stream_keys_are_never_part_of_the_view) {
   Snapshot s;
-  s.stream.destination = {"rtmps://live.example/app", true, "********"};
+  s.destinations = {destination(1, "A", StreamPhase::Idle)};
   LocalUi ui;
-  ui.key.text = "sk_live_abc123";
-  ui.key.cursor = ui.key.text.size();
+  ui.editor.emplace();
+  ui.editor->id = DestinationId{1};
   auto v = build_view(s, ui);
-  CHECK(v.key.text.find("sk_live") == std::string::npos);
-  CHECK_EQ(utf8_length(v.key.text), utf8_length(ui.key.text));
+  CHECK_EQ(v.editor->key.text, "");  // a stored key is only mentioned
+  CHECK(v.editor->key.placeholder.starts_with("Key stored"));
 
-  ui.key.text.clear();  // key set elsewhere: only the core's fixed mask shows
+  ui.editor->key.text = "sk_live_abc123";
+  ui.editor->key.cursor = ui.editor->key.text.size();
   v = build_view(s, ui);
-  CHECK_EQ(v.key.text, "********");
+  CHECK(v.editor->key.text.find("sk_live") == std::string::npos);
+  CHECK_EQ(utf8_length(v.editor->key.text), utf8_length(ui.editor->key.text));
+  CHECK_EQ(v.editor->key.cursor, v.editor->key.text.size());
+}
+
+OBSUNIX_TEST(listed_servers_drop_everything_that_could_hold_a_key) {
+  CHECK_EQ(public_endpoint("rtmps://live.example.com/app"), "live.example.com");
+  CHECK_EQ(public_endpoint("rtmp://host:1935/app/sk_live_1?token=2"), "host:1935");
+  CHECK_EQ(public_endpoint("rtmp://user:secret@host/app"), "host");
+  CHECK_EQ(public_endpoint("sk_live_pasted_by_mistake"), "not an rtmp:// URL");
+  CHECK_EQ(public_endpoint(""), "no server");
+}
+
+OBSUNIX_TEST(a_preset_is_selected_only_while_the_layers_match_it) {
+  Snapshot s;
+  Scene scene;
+  scene.id = SceneId{1};
+  scene.name = "One";
+  apply_preset(scene, Layout::ScreenWithCameraOverlay);
+  s.scene.scenes = {scene};
+  s.scene.active = scene.id;
+  s.scene.layout = scene.layout;
+  CHECK(build_view(s, {}).layouts[2].selected);
+
+  s.scene.scenes[0].canvas(CanvasId::Vertical).layer(SourceSlot::Camera).rect.x = 0.1f;
+  const auto v = build_view(s, {});
+  for (const auto& option : v.layouts) CHECK(!option.selected);
 }
 
 OBSUNIX_TEST(mic_gain_shows_the_drag_value_until_confirmed) {

@@ -9,6 +9,7 @@
 
 #include "controller.hpp"
 #include "frame.hpp"
+#include "layers.hpp"
 #include "obsunix/obsunix.hpp"
 #include "obsunix/testing/fakes.hpp"
 #include "obsunix/testing/mini_test.hpp"
@@ -26,6 +27,7 @@ struct StudioRig {
   Size window{1280, 800};
   float scale = 1.0f;
   bool preview_present = false;
+  bool vertical_present = false;
   Frame frame;
 
   explicit StudioRig(StudioHooks hooks = {})
@@ -49,7 +51,8 @@ struct StudioRig {
 
   void redraw() {
     const auto view = ctl.view();
-    frame = build_frame({view, window, scale, metrics, ctl.focus(), ctl.hover(), preview_present});
+    frame = build_frame({view, window, scale, metrics, ctl.focus(), ctl.hover(), preview_present,
+                         vertical_present});
     ctl.set_hits(frame.hits);
   }
 
@@ -91,6 +94,59 @@ struct StudioRig {
     ctl.set_hits(frame.hits);
     click(control(Action::ChooseSource, static_cast<int>(SourceSlot::Screen)));
     pump();
+  }
+
+  void open_camera() {
+    fakes.camera.mode = FakeCapture::Mode::Succeed;
+    core.submit(SelectSource{SourceSlot::Camera, "cam"});
+    pump();
+  }
+  DestinationId add_destination(const std::string& name, CanvasId canvas = CanvasId::Horizontal,
+                                const std::string& key = "key") {
+    core.submit(AddDestination{name, "rtmp://127.0.0.1/live", key, canvas});
+    pump();
+    return ctl.snapshot().destinations.back().id;
+  }
+  const DestinationState& destination(DestinationId id) const {
+    const auto* d = ctl.snapshot().destination(id);
+    REQUIRE(d != nullptr);
+    return *d;
+  }
+  const Scene& scene() const { return *ctl.snapshot().scene.active_scene(); }
+  const Layer& layer(CanvasId canvas, SourceSlot slot) const { return scene().canvas(canvas).layer(slot); }
+
+  // A point of a canvas on screen, from canvas fractions.
+  std::pair<float, float> at(CanvasId canvas, float fx, float fy) const {
+    const Rect area = rect_of(control(Action::Canvas, canvas)).inset(kCanvasHitMargin);
+    return {area.x + fx * area.w, area.y + fy * area.h};
+  }
+  void press_at(CanvasId canvas, float fx, float fy) {
+    const auto [x, y] = at(canvas, fx, fy);
+    ctl.pointer_press(x, y);
+    redraw();
+  }
+  void move_at(CanvasId canvas, float fx, float fy) {
+    const auto [x, y] = at(canvas, fx, fy);
+    ctl.pointer_motion(x, y);
+    redraw();
+  }
+  void release_at(CanvasId canvas, float fx, float fy) {
+    const auto [x, y] = at(canvas, fx, fy);
+    ctl.pointer_release(x, y);
+    redraw();
+  }
+  // A whole drag, pumped until the core has the result.
+  void drag(CanvasId canvas, float fx0, float fy0, float fx1, float fy1) {
+    press_at(canvas, fx0, fy0);
+    move_at(canvas, fx1, fy1);
+    release_at(canvas, fx1, fy1);
+    pump();
+    pump();
+  }
+  // Tab until the control has focus.
+  void focus_on(ControlId id) {
+    for (int i = 0; i < 200 && ctl.focus() != id; ++i) key(Key::Tab);
+    REQUIRE(ctl.focus() == id);
   }
 
   int count(std::string_view name) const {

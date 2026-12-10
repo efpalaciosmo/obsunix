@@ -26,7 +26,7 @@ void ready_for_outputs(StudioRig& rig) {
   rig.fakes.recording.auto_start = true;
   rig.fakes.streaming.auto_live = true;
   rig.core.submit(SetRecordingLocation{"/videos"});
-  rig.core.submit(SetDestination{"rtmps://live.example/app", "key-1"});
+  rig.core.submit(AddDestination{"Main", "rtmps://live.example/app", "key-1", CanvasId::Horizontal});
   rig.pump();
   rig.sent.clear();
 }
@@ -97,7 +97,7 @@ OBSUNIX_TEST(screen_choose_opens_the_desktop_picker_and_replacement_keeps_the_ol
   rig.fakes.screen.cancel(rig.fakes.screen.last_session());
   rig.pump();
   v = rig.ctl.view();
-  CHECK(v.screen.name != "No display or window selected");
+  CHECK(v.screen.name != "No screen or window");
   CHECK(rig.ctl.snapshot().source(SourceSlot::Screen).status == SourceStatus::Active);
 }
 
@@ -137,10 +137,10 @@ OBSUNIX_TEST(stopping_the_recording_issues_only_stop_recording) {
   StudioRig rig;
   ready_for_outputs(rig);
   rig.click(control(Action::ToggleRecording));
-  rig.click(control(Action::ToggleStreaming));
+  rig.click(control(Action::ToggleBroadcast));
   rig.pump();
   REQUIRE(rig.ctl.snapshot().recording.phase == RecordingPhase::Recording);
-  REQUIRE(rig.ctl.snapshot().stream.phase == StreamPhase::Live);
+  REQUIRE(rig.ctl.snapshot().destinations[0].phase == StreamPhase::Live);
   rig.sent.clear();
 
   rig.click(control(Action::ToggleRecording));
@@ -149,65 +149,69 @@ OBSUNIX_TEST(stopping_the_recording_issues_only_stop_recording) {
   CHECK_EQ(rig.sent[0], "StopRecording");
   CHECK_EQ(rig.fakes.recording.stops.size(), 1u);
   CHECK(rig.fakes.streaming.stops.empty());
-  CHECK(rig.ctl.snapshot().stream.phase == StreamPhase::Live);
+  CHECK(rig.ctl.snapshot().destinations[0].phase == StreamPhase::Live);
   CHECK(rig.ctl.snapshot().recording.phase == RecordingPhase::Finalizing);
   CHECK(!rig.ctl.view().recording.action.enabled);  // finalizing: nothing to press
 }
 
-OBSUNIX_TEST(stopping_the_stream_issues_only_stop_streaming) {
+OBSUNIX_TEST(stopping_the_broadcast_issues_only_stop_broadcast) {
   StudioRig rig;
   ready_for_outputs(rig);
   rig.click(control(Action::ToggleRecording));
-  rig.click(control(Action::ToggleStreaming));
+  rig.click(control(Action::ToggleBroadcast));
   rig.pump();
   rig.sent.clear();
 
-  rig.click(control(Action::ToggleStreaming));
+  rig.click(control(Action::ToggleBroadcast));
   rig.pump();
   CHECK_EQ(rig.sent.size(), 1u);
-  CHECK_EQ(rig.sent[0], "StopStreaming");
+  CHECK_EQ(rig.sent[0], "StopBroadcast");
   CHECK(rig.fakes.recording.stops.empty());
   CHECK(rig.ctl.snapshot().recording.phase == RecordingPhase::Recording);
 }
 
-OBSUNIX_TEST(a_stream_can_be_stopped_while_connecting) {
+OBSUNIX_TEST(a_broadcast_can_be_stopped_while_connecting) {
   StudioRig rig;
   ready_for_outputs(rig);
   rig.fakes.streaming.auto_live = false;
-  rig.click(control(Action::ToggleStreaming));
+  rig.click(control(Action::ToggleBroadcast));
   rig.pump();
-  REQUIRE(rig.ctl.snapshot().stream.phase == StreamPhase::Connecting);
-  CHECK_EQ(rig.ctl.view().stream.action.label, "Stop");
-  rig.click(control(Action::ToggleStreaming));
+  REQUIRE(rig.ctl.snapshot().destinations[0].phase == StreamPhase::Connecting);
+  CHECK_EQ(rig.ctl.view().broadcast.action.label, "Stop broadcast");
+  rig.click(control(Action::ToggleBroadcast));
   rig.pump();
-  CHECK_EQ(rig.sent.back(), "StopStreaming");
-  CHECK(rig.ctl.snapshot().stream.phase == StreamPhase::Stopping);
+  CHECK_EQ(rig.sent.back(), "StopBroadcast");
+  CHECK(rig.ctl.snapshot().destinations[0].phase == StreamPhase::Stopping);
 }
 
-OBSUNIX_TEST(go_live_sets_the_typed_destination_first_and_never_shows_the_key) {
+OBSUNIX_TEST(a_typed_key_reaches_the_core_and_is_never_shown) {
   StudioRig rig;
   rig.share_screen();
   rig.fakes.streaming.auto_live = true;
   rig.sent.clear();
 
-  rig.click(control(Action::EditEndpoint));
-  rig.type("rtmps://live.example/app");
-  rig.click(control(Action::EditKey));
-  rig.type("sk_secret_1");
-  CHECK(!all_text(rig.frame).empty());
+  rig.click(control(Action::AddDestination));
+  CHECK(rig.ctl.wants_text_input());
+  rig.type("Main");
+  rig.key(Key::Tab);
+  rig.type("rtmps://live.example/app ");  // pasted with a trailing space
+  rig.key(Key::Tab);
+  rig.type("sk_secret_1\n");
   CHECK(all_text(rig.frame).find("sk_secret_1") == std::string::npos);
   CHECK(all_text(rig.frame).find("rtmps://live.example/app") != std::string::npos);
-
-  rig.click(control(Action::ToggleStreaming));
+  CHECK(rig.sent.empty());  // nothing is sent until the editor is confirmed
+  rig.key(Key::Enter);
   rig.pump();
-  CHECK_EQ(rig.sent.size(), 2u);
-  CHECK_EQ(rig.sent[0], "SetDestination");
-  CHECK_EQ(rig.sent[1], "StartStreaming");
+  CHECK_EQ(rig.sent.size(), 1u);
+  CHECK_EQ(rig.sent[0], "AddDestination");
+
+  rig.click(control(Action::ToggleBroadcast));
+  rig.pump();
   REQUIRE(rig.fakes.streaming.starts.size() == 1);
   CHECK_EQ(rig.fakes.streaming.starts[0].key, "sk_secret_1");
-  CHECK(rig.ctl.snapshot().stream.phase == StreamPhase::Live);
+  CHECK_EQ(rig.fakes.streaming.starts[0].endpoint, "rtmps://live.example/app");
+  CHECK(rig.ctl.snapshot().destinations[0].phase == StreamPhase::Live);
   CHECK(all_text(rig.frame).find("sk_secret_1") == std::string::npos);
-  CHECK(rig.ctl.snapshot().stream.destination.masked_key.find("sk_") == std::string::npos);
 }
 
 OBSUNIX_TEST(a_refused_command_shows_the_core_reason_and_can_be_dismissed) {
@@ -225,24 +229,29 @@ OBSUNIX_TEST(a_refused_command_shows_the_core_reason_and_can_be_dismissed) {
   CHECK(!rig.ctl.view().notice.has_value());
 }
 
-OBSUNIX_TEST(a_failed_stream_reaches_the_connecting_session_and_can_be_retried) {
+OBSUNIX_TEST(a_failed_destination_shows_the_reason_and_can_be_retried) {
   StudioRig rig;
   ready_for_outputs(rig);
   rig.fakes.streaming.auto_live = false;
-  rig.click(control(Action::ToggleStreaming));
+  rig.click(control(Action::ToggleBroadcast));
   rig.pump();
   rig.fakes.streaming.fail(rig.fakes.streaming.last_session(),
                            {ErrorKind::OutputFailed, "The server rejected the connection"});
   rig.pump();
-  auto v = rig.ctl.view();
-  CHECK_EQ(v.stream.status.text, "Failed");
-  CHECK_EQ(v.stream.detail, "The server rejected the connection");
-  CHECK_EQ(v.stream.action.label, "Try again");
+  const auto id = rig.ctl.snapshot().destinations[0].id;
+  auto row = rig.ctl.view().broadcast.rows[0];
+  CHECK_EQ(row.status.text, "Failed");
+  CHECK_EQ(row.detail, "The server rejected the connection");
+  REQUIRE(row.retry.has_value());
 
   rig.fakes.streaming.auto_live = true;
-  rig.click(control(Action::ToggleStreaming));
+  rig.sent.clear();
+  rig.click(control(Action::RetryDestination, id));
   rig.pump();
-  CHECK(rig.ctl.snapshot().stream.phase == StreamPhase::Live);
+  CHECK_EQ(rig.sent.size(), 2u);  // off and on again
+  CHECK_EQ(rig.fakes.streaming.starts.size(), 2u);
+  CHECK(rig.destination(id).phase == StreamPhase::Live);
+  CHECK(rig.destination(id).enabled);
 }
 
 OBSUNIX_TEST(tab_walks_the_focus_order_and_wraps) {
@@ -269,17 +278,16 @@ OBSUNIX_TEST(every_focusable_control_is_on_screen_and_reachable) {
 
 OBSUNIX_TEST(arrows_move_between_layouts_and_enter_selects) {
   StudioRig rig;
-  rig.key(Key::Tab);
-  CHECK(rig.ctl.focus() == control(Action::SetLayout, static_cast<int>(Layout::ScreenOnly)));
+  rig.focus_on(control(Action::SetLayout, Layout::ScreenOnly));
   rig.key(Key::Right);
-  CHECK(rig.ctl.focus() == control(Action::SetLayout, static_cast<int>(Layout::CameraOnly)));
+  CHECK(rig.ctl.focus() == control(Action::SetLayout, Layout::CameraOnly));
   CHECK(rig.sent.empty());  // moving focus selects nothing
   rig.key(Key::Enter);
   rig.pump();
   CHECK(rig.ctl.snapshot().scene.layout == Layout::CameraOnly);
   rig.key(Key::Left);
   rig.key(Key::Left);
-  CHECK(rig.ctl.focus() == control(Action::SetLayout, static_cast<int>(Layout::ScreenWithCameraOverlay)));
+  CHECK(rig.ctl.focus() == control(Action::SetLayout, Layout::ScreenWithCameraOverlay));
 }
 
 OBSUNIX_TEST(space_and_enter_press_the_focused_button) {
@@ -357,7 +365,7 @@ OBSUNIX_TEST(fields_are_locked_while_their_output_runs) {
   rig.pump();
   CHECK(!rig.ctl.view().location.enabled);
   CHECK(!rig.has_hit(control(Action::EditLocation)));
-  CHECK(rig.ctl.view().endpoint.enabled);  // the stream is independent
+  CHECK(rig.has_hit(control(Action::AddDestination)));  // the broadcast is independent
 }
 
 OBSUNIX_TEST(start_recording_sends_the_typed_location_first) {

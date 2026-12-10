@@ -30,9 +30,11 @@ void busy(StudioRig& rig) {
   rig.core.submit(SetLayout{Layout::ScreenWithCameraOverlay});
   rig.pump();  // adapter completions are processed after the commands queued with them
   rig.core.submit(SetRecordingLocation{"/home/someone/Videos/a/very/long/path/for/the/recordings"});
-  rig.core.submit(SetDestination{"rtmps://a-very-long-ingest-hostname.live-video.example.net:443/app", "k"});
+  rig.core.submit(AddDestination{"A destination with a rather long name",
+                                 "rtmps://a-very-long-ingest-hostname.live-video.example.net:443/app",
+                                 "k", CanvasId::Horizontal});
   rig.core.submit(StartRecording{});
-  rig.core.submit(StartStreaming{});
+  rig.core.submit(StartBroadcast{});
   rig.pump();
 }
 
@@ -131,6 +133,28 @@ OBSUNIX_TEST(the_preview_surface_is_drawn_only_when_there_is_something_to_show) 
   CHECK(has_surface(rig.frame));
 }
 
+OBSUNIX_TEST(each_canvas_shows_its_own_picture) {
+  StudioRig rig;
+  rig.share_screen();
+  const auto sources = [&] {
+    std::vector<int> out;
+    for (const auto& op : rig.frame.ops) {
+      if (const auto* p = std::get_if<PreviewSurface>(&op)) out.push_back(p->source);
+    }
+    return out;
+  };
+  rig.preview_present = true;
+  rig.redraw();
+  CHECK(sources() == std::vector<int>{0});
+  rig.vertical_present = true;
+  rig.redraw();
+  CHECK(sources() == (std::vector<int>{0, 1}));
+
+  // Canvas rectangles keep the canvas aspect, so a fraction maps one to one.
+  CHECK(std::abs(rig.frame.preview.w / rig.frame.preview.h - 16.0f / 9.0f) < 0.02f);
+  CHECK(std::abs(rig.frame.vertical_preview.w / rig.frame.vertical_preview.h - 9.0f / 16.0f) < 0.02f);
+}
+
 OBSUNIX_TEST(the_focused_control_gets_a_visible_ring) {
   StudioRig rig;
   const auto rings = [](const Frame& f) {
@@ -158,7 +182,8 @@ OBSUNIX_TEST(the_menu_and_dialog_are_modal_layers) {
 
 OBSUNIX_TEST(the_stream_key_never_reaches_the_draw_list) {
   StudioRig rig;
-  rig.click(control(Action::EditKey));
+  rig.click(control(Action::AddDestination));
+  rig.click(control(Action::FieldKey));
   rig.type("sk_live_do_not_show");
   const auto text = all_text(rig.frame);
   CHECK(text.find("sk_live") == std::string::npos);
@@ -171,13 +196,72 @@ OBSUNIX_TEST(status_bar_shows_session_state_and_both_outputs_independently) {
   const auto text = all_text(rig.frame);
   CHECK(text.find("Live and recording") != std::string::npos);
   CHECK(text.find("Stop recording") != std::string::npos);
-  CHECK(text.find("Stop streaming") != std::string::npos);
+  CHECK(text.find("Stop broadcast") != std::string::npos);
+}
+
+OBSUNIX_TEST(long_lists_are_paged_and_stay_inside_the_window) {
+  for (Size size : {kMinWindow, Size{1280, 800}}) {
+    StudioRig rig;
+    busy(rig);
+    for (int i = 0; i < 20; ++i) rig.core.submit(CreateScene{"Scene number " + std::to_string(i)});
+    for (int i = 0; i < 9; ++i) rig.add_destination("Destination " + std::to_string(i));
+    const auto f = frame_for(rig, size, 1.0f);
+    for (std::size_t i = 0; i < f.hits.size(); ++i) {
+      CHECK(f.hits[i].rect.within({0, 0, size.w, size.h}));
+      for (std::size_t j = i + 1; j < f.hits.size(); ++j) CHECK(!f.hits[i].rect.intersects(f.hits[j].rect));
+    }
+    // The active scene and the newest destination are on screen, and the others
+    // are reachable through the pagers and the keyboard.
+    CHECK(rig.has_hit(control(Action::SelectScene, rig.ctl.snapshot().scene.active)));
+    CHECK(rig.has_hit(control(Action::ToggleDestination, rig.ctl.snapshot().destinations.back().id)));
+    const auto first_scene = control(Action::SelectScene, rig.ctl.snapshot().scene.scenes.front().id);
+    const auto first_destination =
+        control(Action::ToggleDestination, rig.ctl.snapshot().destinations.front().id);
+    CHECK(!rig.has_hit(first_scene));
+    CHECK(!rig.has_hit(first_destination));
+    rig.focus_on(first_scene);
+    CHECK(rig.has_hit(first_scene));
+    rig.focus_on(first_destination);
+    CHECK(rig.has_hit(first_destination));
+    // Page forward with the pointer until the last destination shows.
+    const auto last = control(Action::ToggleDestination, rig.ctl.snapshot().destinations.back().id);
+    for (int page = 0; page < 12 && !rig.has_hit(last); ++page) {
+      std::int64_t next = -1;
+      for (const auto& h : rig.frame.hits) {
+        if (h.id.action == Action::ScrollDestinations) next = std::max(next, h.id.arg);
+      }
+      REQUIRE(next >= 0);
+      rig.click(control(Action::ScrollDestinations, next));
+    }
+    CHECK(rig.has_hit(last));
+  }
+}
+
+OBSUNIX_TEST(editors_and_prompts_are_modal_and_fit_the_smallest_window) {
+  StudioRig rig;
+  busy(rig);
+  rig.window = kMinWindow;
+  rig.redraw();
+  const auto only = [&](std::initializer_list<Action> actions) {
+    REQUIRE(!rig.frame.hits.empty());
+    for (const auto& h : rig.frame.hits) {
+      CHECK(std::find(actions.begin(), actions.end(), h.id.action) != actions.end());
+      CHECK(h.rect.within({0, 0, kMinWindow.w, kMinWindow.h}));
+    }
+    for (const auto& id : focus_order(rig.ctl.view())) CHECK(rig.has_hit(id));
+  };
+  rig.click(control(Action::AddDestination));
+  only({Action::FieldDestinationName, Action::FieldEndpoint, Action::FieldKey,
+        Action::DestinationCanvas, Action::SaveDestination, Action::CancelDestination});
+  rig.key(Key::Escape);
+  rig.click(control(Action::NewScene));
+  only({Action::FieldSceneName, Action::ConfirmPrompt, Action::CancelPrompt});
 }
 
 OBSUNIX_TEST(hit_ids_in_a_frame_are_unique) {
   StudioRig rig;
   busy(rig);
-  std::set<std::pair<int, int>> seen;
+  std::set<std::pair<int, std::int64_t>> seen;
   for (const auto& h : rig.frame.hits) {
     CHECK(seen.insert({static_cast<int>(h.id.action), h.id.arg}).second);
   }

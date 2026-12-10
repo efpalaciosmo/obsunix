@@ -27,10 +27,11 @@ class GlRenderer {
   ~GlRenderer();
 
   // `buffer_w/h` is the size of the framebuffer in device pixels; coordinates
-  // in `ops` are logical and multiplied by `scale`. `preview` is uploaded when
-  // `new_preview` is set and reused otherwise; null clears the texture.
+  // in `ops` are logical and multiplied by `scale`. `preview` (horizontal) and
+  // `vertical` are uploaded when their `new_` flag is set and reused
+  // otherwise; uploading null clears that picture.
   void render(const DrawList& ops, int buffer_w, int buffer_h, float scale, const VideoFrame* preview,
-              bool new_preview);
+              bool new_preview, const VideoFrame* vertical = nullptr, bool new_vertical = false);
 
   // "GL_RENDERER (GL_VERSION)" of the context, for diagnostics.
   std::string description() const;

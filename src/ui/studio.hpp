@@ -5,9 +5,11 @@
 // state. P7 calls run_studio() from the application entry point.
 //
 //   Core core(adapters, clock);
-//   PreviewMailbox preview;          // the media engine publishes into it
-//   ... wire the media engine to `preview` ...
+//   PreviewMailbox preview;          // horizontal canvas
+//   PreviewMailbox vertical;         // vertical canvas (optional)
+//   ... wire the media engine to both ...
 //   StudioConfig config;
+//   config.vertical_preview = &vertical;
 //   auto exit = obsunix::ui::run_studio(core, clock, preview, config);
 //   core.shutdown();                 // outputs are idle by then (see below)
 //
@@ -35,6 +37,9 @@ struct StudioConfig {
   StudioHooks hooks;
   // Polled while the window redraws; the microphone's input level in 0..1.
   std::function<std::optional<float>()> mic_level;
+  // Where the media engine publishes the vertical canvas. Null: the studio
+  // draws the vertical layer boxes without a picture. Must outlive run_studio.
+  PreviewMailbox* vertical_preview = nullptr;
 };
 
 struct StudioExit {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 
 #include "text.hpp"
@@ -23,36 +24,27 @@ bool recording_busy(RecordingPhase p) {
   return p == RecordingPhase::Starting || p == RecordingPhase::Recording ||
          p == RecordingPhase::Finalizing;
 }
-bool stream_busy(StreamPhase p) {
-  return p == StreamPhase::Connecting || p == StreamPhase::Live || p == StreamPhase::Stopping;
-}
 
-string slot_title(SourceSlot s) {
-  switch (s) {
-    case SourceSlot::Screen: return "Screen";
-    case SourceSlot::Camera: return "Camera";
-    case SourceSlot::Microphone: return "Microphone";
-  }
-  return {};
+bool contains(const std::vector<std::uint64_t>& ids, std::uint64_t id) {
+  return std::find(ids.begin(), ids.end(), id) != ids.end();
 }
 
 SourceRow build_source_row(const SourceState& s, const LocalUi& ui) {
   SourceRow row;
   row.slot = s.slot;
-  row.title = slot_title(s.slot);
+  row.title = source_label(s.slot);
   const bool screen = s.slot == SourceSlot::Screen;
   const auto idx = slot_i(s.slot);
   const string label = s.descriptor ? s.descriptor->label : string{};
 
   switch (s.status) {
     case SourceStatus::Disabled:
-      row.name = screen ? "No display or window selected"
-                        : (s.slot == SourceSlot::Camera ? "No camera selected"
-                                                        : "No microphone selected");
+      row.name = screen ? "No screen or window"
+                        : (s.slot == SourceSlot::Camera ? "No camera" : "No microphone");
       row.status = {"Not selected", Tone::Neutral};
       break;
     case SourceStatus::Opening:
-      row.name = screen ? "Waiting for your selection" : "Opening the device";
+      row.name = screen ? "Waiting for you" : "Opening the device";
       row.status = {screen ? "Choosing\xE2\x80\xA6" : "Opening\xE2\x80\xA6", Tone::Warn};
       row.detail = screen ? "Pick a display or window in the desktop dialog." : "";
       break;
@@ -86,7 +78,7 @@ SourceRow build_source_row(const SourceState& s, const LocalUi& ui) {
       row.detail_tone = Tone::Bad;
       break;
     case SourceStatus::Failed: {
-      row.name = screen ? "No display or window selected" : "Could not open the device";
+      row.name = screen ? "No screen or window" : "Device not opened";
       const auto kind = s.reason ? s.reason->kind : ErrorKind::Internal;
       row.status = {kind == ErrorKind::PermissionDenied ? "Permission denied"
                     : kind == ErrorKind::Cancelled      ? "Selection cancelled"
@@ -115,57 +107,170 @@ SourceRow build_source_row(const SourceState& s, const LocalUi& ui) {
   return row;
 }
 
-string preview_caption(const Snapshot& snap) {
-  const auto vis = scene_visibility(snap);
-  switch (snap.scene.layout) {
-    case Layout::ScreenOnly:
-      return vis.screen ? "Viewers see the screen" : "Viewers see nothing yet";
-    case Layout::CameraOnly:
-      return vis.camera ? "Viewers see the camera" : "Viewers see nothing yet";
-    case Layout::ScreenWithCameraOverlay:
-      if (vis.screen && vis.camera) return "Viewers see the screen with the camera overlaid";
-      if (vis.screen) return "Viewers see the screen (camera unavailable)";
-      if (vis.camera) return "Viewers see the camera (screen unavailable)";
-      return "Viewers see nothing yet";
+// Why a source has no picture, for the placeholder drawn in its layer box.
+string source_note(const SourceState& s) {
+  switch (s.status) {
+    case SourceStatus::Disabled: return "Not selected";
+    case SourceStatus::Opening:
+      return s.slot == SourceSlot::Screen ? "Choosing\xE2\x80\xA6" : "Opening\xE2\x80\xA6";
+    case SourceStatus::Active: return "";
+    case SourceStatus::Unavailable:
+      return s.slot == SourceSlot::Screen ? "Sharing ended" : "Disconnected";
+    case SourceStatus::Failed: return "Could not open";
   }
   return {};
 }
 
-void build_preview(const Snapshot& snap, PreviewView& out) {
-  const auto vis = scene_visibility(snap);
-  out.has_video = vis.any();
-  out.caption = preview_caption(snap);
-  if (out.has_video) return;
+// The layers of a canvas of the active scene, bottom first, with the geometry
+// being edited laid over the confirmed one.
+std::array<Layer, 2> shown_layers(const Snapshot& snap, const LocalUi& ui, CanvasId canvas) {
+  const Scene* scene = snap.scene.active_scene();
+  auto layers = scene ? scene->canvas(canvas).layers
+                      : preset_canvas(snap.scene.layout, canvas).layers;
+  if (ui.layer_edit && scene && ui.layer_edit->scene == scene->id &&
+      ui.layer_edit->canvas == canvas) {
+    for (auto& layer : layers) {
+      if (layer.slot == ui.layer_edit->slot) layer.rect = ui.layer_edit->rect;
+    }
+  }
+  return layers;
+}
+
+string empty_title_for(const Snapshot& snap, bool wants_screen, bool wants_camera) {
   const auto& screen = snap.source(SourceSlot::Screen);
   const auto& camera = snap.source(SourceSlot::Camera);
-  const auto wants_screen = snap.scene.layout != Layout::CameraOnly;
-  const auto wants_camera = snap.scene.layout != Layout::ScreenOnly;
-  if (wants_screen && screen.status == SourceStatus::Unavailable) {
-    out.empty_title = "Screen sharing ended";
-    out.empty_detail = "Choose a display or window under Sources to continue.";
-  } else if (wants_camera && !wants_screen && camera.status == SourceStatus::Unavailable) {
-    out.empty_title = "Camera disconnected";
-    out.empty_detail = "Choose a camera under Sources to continue.";
-  } else if (wants_screen && screen.status == SourceStatus::Opening) {
-    out.empty_title = "Waiting for your selection";
-    out.empty_detail = "Pick a display or window in the desktop dialog.";
-  } else if (!wants_screen) {
-    out.empty_title = "No camera in the scene";
-    out.empty_detail = "Choose a camera under Sources, or switch the layout.";
-  } else {
-    out.empty_title = "Nothing to show yet";
-    out.empty_detail = "Share a display or window under Sources to see the preview.";
+  if (!wants_screen && !wants_camera) return "Both layers are hidden";
+  if (wants_screen && screen.status == SourceStatus::Unavailable) return "Screen sharing ended";
+  if (!wants_screen && camera.status == SourceStatus::Unavailable) return "Camera disconnected";
+  if (wants_screen && screen.status == SourceStatus::Opening) return "Waiting for your selection";
+  if (!wants_screen) return "No camera in the scene";
+  return "Nothing to show yet";
+}
+
+string empty_detail_for(const string& title) {
+  if (title == "Both layers are hidden") return "Show a layer under Layers.";
+  if (title == "Screen sharing ended") return "Choose a display or window under Sources.";
+  if (title == "Camera disconnected") return "Choose a camera under Sources.";
+  if (title == "Waiting for your selection") return "Pick it in the desktop dialog.";
+  if (title == "No camera in the scene") return "Choose a camera under Sources.";
+  return "Share a display or window under Sources.";
+}
+
+void build_canvases(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  const auto selected = selected_layer(snap, ui);
+  const Scene* scene = snap.scene.active_scene();
+  for (const CanvasId id : kAllCanvases) {
+    auto& c = v.canvases[canvas_index(id)];
+    c.id = id;
+    c.title = canvas_label(id);
+    c.editing = ui.canvas == id;
+    const auto layers = shown_layers(snap, ui, id);
+    for (std::size_t i = 0; i < layers.size(); ++i) {
+      auto& out = c.layers[i];
+      const auto& source = snap.source(layers[i].slot);
+      out.slot = layers[i].slot;
+      out.name = source_label(out.slot);
+      out.rect = layers[i].rect;
+      out.visible = layers[i].visible;
+      out.selected = c.editing && out.slot == selected;
+      out.source_active = source.status == SourceStatus::Active;
+      out.note = source_note(source);
+      const bool editing_this = ui.layer_edit && scene && ui.layer_edit->scene == scene->id &&
+                                ui.layer_edit->canvas == id && ui.layer_edit->slot == out.slot;
+      out.pending = editing_this || (c.editing && ui.pending.layer_toggle[slot_i(out.slot)]);
+    }
+
+    const bool screen_shown = c.layers[0].slot == SourceSlot::Screen ? c.layers[0].visible
+                                                                     : c.layers[1].visible;
+    const bool camera_shown = c.layers[0].slot == SourceSlot::Camera ? c.layers[0].visible
+                                                                     : c.layers[1].visible;
+    const auto vis = scene_visibility(snap, id);
+    c.has_video = vis.any();
+    if (vis.screen && vis.camera) {
+      c.caption = c.layers[1].slot == SourceSlot::Camera
+                      ? "Viewers see the screen with the camera on top"
+                      : "Viewers see the camera with the screen on top";
+    } else if (vis.screen) {
+      c.caption = camera_shown ? "Viewers see the screen (camera unavailable)"
+                               : "Viewers see the screen";
+    } else if (vis.camera) {
+      c.caption = screen_shown ? "Viewers see the camera (screen unavailable)"
+                               : "Viewers see the camera";
+    } else {
+      c.caption = "Viewers see nothing yet";
+      c.empty_title = empty_title_for(snap, screen_shown, camera_shown);
+      c.empty_detail = empty_detail_for(c.empty_title);
+    }
+
+    if (id == CanvasId::Horizontal && snap.recording.phase == RecordingPhase::Recording) {
+      c.uses.push_back({"REC", Tone::Bad});
+    }
+    const bool live = std::any_of(snap.destinations.begin(), snap.destinations.end(),
+                                  [&](const DestinationState& d) {
+                                    return d.canvas == id && d.phase == StreamPhase::Live;
+                                  });
+    if (live) c.uses.push_back({"LIVE", Tone::Bad});
   }
+}
+
+string percent_of(float fraction) {
+  return std::to_string(static_cast<int>(std::lround(fraction * 100.0f))) + "%";
+}
+
+void build_layer_panel(const LocalUi& ui, StudioView& v) {
+  const auto& c = v.canvases[canvas_index(ui.canvas)];
+  auto& panel = v.layers;
+  panel.canvas = ui.canvas;
+  for (std::size_t i = 0; i < c.layers.size(); ++i) {
+    const auto& layer = c.layers[c.layers.size() - 1 - i];  // top first
+    auto& row = panel.rows[i];
+    row.slot = layer.slot;
+    row.name = layer.name;
+    row.selected = layer.selected;
+    row.toggle = {layer.visible ? "On" : "Off", true, ui.pending.layer_toggle[slot_i(layer.slot)],
+                  layer.visible, layer.visible ? Tone::Accent : Tone::Neutral};
+    row.raises = i != 0;
+    row.swap = {row.raises ? "\xE2\x86\x91" : "\xE2\x86\x93", true, ui.pending.layer_order, false,
+                Tone::Neutral};
+    if (layer.selected) {
+      panel.position = "At " + percent_of(layer.rect.x) + ", " + percent_of(layer.rect.y);
+      panel.size = "Size " + percent_of(layer.rect.width) + " \xC3\x97 " + percent_of(layer.rect.height);
+      panel.fill = {"Fill canvas", layer.rect != LayerRect{}, false, false, Tone::Neutral};
+    }
+  }
+}
+
+void build_scenes(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  auto& s = v.scenes;
+  for (const auto& scene : snap.scene.scenes) {
+    const bool active = scene.id == snap.scene.active;
+    s.rows.push_back({scene.id, scene.name, active, ui.pending.scene == scene.id && !active});
+  }
+  s.anchor = s.rows.empty() ? 0 : std::min(ui.scene_anchor, s.rows.size() - 1);
+  const bool busy = ui.pending.scene_list;
+  const bool any = !s.rows.empty();
+  s.create = {"New", true, busy, false, Tone::Neutral};
+  s.duplicate = {"Duplicate", any, busy, false, Tone::Neutral};
+  s.rename = {"Rename", any, busy, false, Tone::Neutral};
+  s.remove = {"Remove", s.rows.size() > 1, busy, false, Tone::Neutral};
 }
 
 void build_layouts(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   constexpr std::array<Layout, 3> order{Layout::ScreenOnly, Layout::CameraOnly,
                                         Layout::ScreenWithCameraOverlay};
+  const Scene* scene = snap.scene.active_scene();
   for (std::size_t i = 0; i < order.size(); ++i) {
     v.layouts[i].layout = order[i];
     v.layouts[i].label = layout_label(order[i]);
-    v.layouts[i].selected = snap.scene.layout == order[i];
-    v.layouts[i].pending = ui.pending.layout == order[i] && !v.layouts[i].selected;
+    // A preset is only "selected" while the layers still are that preset.
+    bool matches = snap.scene.layout == order[i];
+    if (scene) {
+      matches = std::all_of(kAllCanvases.begin(), kAllCanvases.end(), [&](CanvasId c) {
+        return scene->canvas(c) == preset_canvas(order[i], c);
+      });
+    }
+    v.layouts[i].selected = matches;
+    v.layouts[i].pending = ui.pending.layout == order[i] && !matches;
   }
 }
 
@@ -190,31 +295,6 @@ void build_location(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   v.location.cursor = std::min(ui.location.cursor, v.location.text.size());
   v.location.placeholder = "/path/to/folder";
   v.location.enabled = !recording_busy(snap.recording.phase) && !ui.choosing_recording_folder;
-}
-
-void build_destination(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
-  v.endpoint.label = "Destination";
-  v.endpoint.text = ui.endpoint.text;
-  v.endpoint.cursor = std::min(ui.endpoint.cursor, v.endpoint.text.size());
-  v.endpoint.placeholder = "rtmps://live.example.com/app";
-  v.endpoint.enabled = !stream_busy(snap.stream.phase);
-
-  v.key.label = "Stream key";
-  v.key.placeholder = "Paste or type the key";
-  v.key.enabled = v.endpoint.enabled;
-  // Never the key itself: bullets for what was typed, or the core's fixed mask
-  // if the key was set elsewhere.
-  const string bullet = "\xE2\x80\xA2";
-  if (ui.key.text.empty()) {
-    v.key.text = snap.stream.destination.key_set ? snap.stream.destination.masked_key : string{};
-    v.key.cursor = v.key.text.size();
-  } else {
-    for (std::size_t n = utf8_length(ui.key.text); n > 0; --n) v.key.text += bullet;
-    // Map the code point cursor onto the bullet string.
-    const auto before = utf8_length(std::string_view(ui.key.text).substr(
-        0, std::min(ui.key.cursor, ui.key.text.size())));
-    v.key.cursor = before * bullet.size();
-  }
 }
 
 void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -280,66 +360,117 @@ void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   o.open_folder = {"Open folder", true, false, false, Tone::Neutral};
 }
 
-void build_stream(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
-  const auto& s = snap.stream;
-  auto& o = v.stream;
-  o.title = "Live stream";
-  o.action.label = "Go live";
-  switch (s.phase) {
+DestinationRow build_destination_row(const Snapshot& snap, const DestinationState& d,
+                                     const LocalUi& ui) {
+  DestinationRow row;
+  row.id = d.id;
+  row.name = d.name;
+  const bool pending = contains(ui.pending.destinations, d.id.value);
+  switch (d.phase) {
     case StreamPhase::Idle:
-      o.status = {"Not live", Tone::Neutral};
+      row.status = !d.enabled         ? Badge{"Off", Tone::Neutral}
+                   : snap.broadcasting ? Badge{"Waiting\xE2\x80\xA6", Tone::Warn}
+                                       : Badge{"Ready", Tone::Neutral};
       break;
-    case StreamPhase::Connecting:
-      o.status = {"Connecting\xE2\x80\xA6", Tone::Warn};
-      o.action = {"Stop", true, true, false, Tone::Bad};
-      o.detail = "Waiting for the destination to accept the stream.";
-      break;
+    case StreamPhase::Connecting: row.status = {"Connecting\xE2\x80\xA6", Tone::Warn}; break;
     case StreamPhase::Live:
-      o.status = {"Live", Tone::Bad};
-      o.elapsed = format_elapsed(ui.now - s.since);
-      o.action = {"Stop streaming", true, false, true, Tone::Bad};
+      row.status = {"Live", Tone::Bad};
+      row.elapsed = format_elapsed(ui.now - d.since);
       break;
+    case StreamPhase::Stopping: row.status = {"Stopping\xE2\x80\xA6", Tone::Warn}; break;
     case StreamPhase::Reconnecting:
-      o.status = {"Reconnecting\xE2\x80\xA6", Tone::Warn};
-      o.action = {"Stop", true, false, false, Tone::Bad};
-      break;
-    case StreamPhase::Stopping:
-      o.status = {"Stopping\xE2\x80\xA6", Tone::Warn};
-      o.action = {"Stopping\xE2\x80\xA6", false, true, false, Tone::Neutral};
+      row.status = {"Reconnecting\xE2\x80\xA6", Tone::Warn};
+      row.detail = d.reason && !d.reason->message.empty() ? d.reason->message
+                                                          : "The connection was lost.";
+      row.detail_tone = Tone::Warn;
       break;
     case StreamPhase::Failed:
-      o.status = {"Failed", Tone::Bad};
-      o.action.label = "Try again";
-      o.detail = s.reason && !s.reason->message.empty() ? s.reason->message : "The stream failed.";
-      o.detail_tone = Tone::Bad;
+      row.status = {"Failed", Tone::Bad};
+      row.detail = d.reason && !d.reason->message.empty() ? d.reason->message
+                                                          : "The stream failed.";
+      row.detail_tone = Tone::Bad;
       break;
   }
-  if (ui.pending.stream_start && s.phase != StreamPhase::Connecting) {
-    o.action.pending = true;
-    o.action.enabled = false;
+  row.target = string(d.canvas == CanvasId::Horizontal ? "16:9" : "9:16") + " \xC2\xB7 " +
+               public_endpoint(d.destination.endpoint);
+  if (!d.destination.key_set) row.target += " \xC2\xB7 no key";
+  row.toggle = {d.enabled ? "On" : "Off", true, pending, d.enabled,
+                d.enabled ? Tone::Accent : Tone::Neutral};
+  row.edit = {"Edit", !d.busy(), false, false, Tone::Neutral};
+  if (d.phase == StreamPhase::Failed && d.enabled && snap.broadcasting) {
+    row.retry = Button{"Retry", true, pending, false, Tone::Neutral};
   }
-  if (ui.pending.stream_stop) {
-    o.action.pending = true;
-    o.action.enabled = false;
+  return row;
+}
+
+struct DestinationCounts {
+  std::size_t enabled = 0, live = 0, connecting = 0, reconnecting = 0, stopping = 0, failed = 0;
+};
+
+DestinationCounts count_destinations(const Snapshot& snap) {
+  DestinationCounts n;
+  for (const auto& d : snap.destinations) {
+    n.enabled += d.enabled;
+    n.live += d.phase == StreamPhase::Live;
+    n.connecting += d.phase == StreamPhase::Connecting;
+    n.reconnecting += d.phase == StreamPhase::Reconnecting;
+    n.stopping += d.phase == StreamPhase::Stopping;
+    n.failed += d.phase == StreamPhase::Failed;
   }
-  if (!stream_busy(s.phase)) {
-    if (!scene_visibility(snap).any()) {
-      o.hint = "Needs an available video source";
-    } else if (ui.endpoint.text.empty() && s.destination.endpoint.empty()) {
-      o.hint = "Enter an rtmp:// or rtmps:// destination";
+  return n;
+}
+
+void build_broadcast(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  auto& b = v.broadcast;
+  for (const auto& d : snap.destinations) b.rows.push_back(build_destination_row(snap, d, ui));
+  b.anchor = b.rows.empty() ? 0 : std::min(ui.destination_anchor, b.rows.size() - 1);
+  b.empty_text = "Add the services you stream to. Each one connects on its own.";
+  b.add = {"Add destination", true, ui.pending.destination_add, false, Tone::Neutral};
+
+  const auto n = count_destinations(snap);
+  if (snap.broadcasting) {
+    const string of = std::to_string(n.live) + " of " + std::to_string(n.enabled) + " live";
+    if (n.live > 0) {
+      b.status = {of, n.live == n.enabled ? Tone::Bad : Tone::Warn};
+    } else if (n.reconnecting > 0) {
+      b.status = {"Reconnecting\xE2\x80\xA6", Tone::Warn};
+    } else if (n.connecting + n.stopping > 0) {
+      b.status = {"Connecting\xE2\x80\xA6", Tone::Warn};
+    } else {
+      b.status = {n.failed > 0 ? "Failed" : "No destination on", Tone::Bad};
+    }
+    b.action = {"Stop broadcast", true, ui.pending.broadcast, true, Tone::Bad};
+  } else {
+    b.status = n.stopping > 0   ? Badge{"Stopping\xE2\x80\xA6", Tone::Warn}
+               : n.failed > 0   ? Badge{"Failed", Tone::Bad}
+                                : Badge{"Not live", Tone::Neutral};
+    b.action = {"Start broadcast", true, ui.pending.broadcast, false, Tone::Neutral};
+    if (snap.destinations.empty()) {
+      b.hint = "Add a destination to go live";
+      b.action.enabled = false;
+    } else if (n.enabled == 0) {
+      b.hint = "Turn on at least one destination";
+      b.action.enabled = false;
+    } else if (std::none_of(snap.destinations.begin(), snap.destinations.end(),
+                            [&](const DestinationState& d) {
+                              return d.enabled && scene_visibility(snap, d.canvas).any();
+                            })) {
+      b.hint = "Needs an available video source";
     }
   }
+  if (ui.pending.broadcast) b.action.enabled = false;
 }
 
 void build_session(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  const auto n = count_destinations(snap);
   const bool rec = snap.recording.phase == RecordingPhase::Recording;
-  const bool live = snap.stream.phase == StreamPhase::Live;
-  const bool failed = snap.recording.phase == RecordingPhase::Failed ||
-                      snap.stream.phase == StreamPhase::Failed;
+  const bool live = n.live > 0;
+  const bool failed = snap.recording.phase == RecordingPhase::Failed || n.failed > 0;
   const bool transitioning = snap.recording.phase == RecordingPhase::Starting ||
                              snap.recording.phase == RecordingPhase::Finalizing ||
-                             snap.stream.phase == StreamPhase::Connecting ||
-                             snap.stream.phase == StreamPhase::Stopping;
+                             n.connecting + n.stopping > 0;
+  const bool any_video = scene_visibility(snap, CanvasId::Horizontal).any() ||
+                         scene_visibility(snap, CanvasId::Vertical).any();
   string text;
   Tone tone = Tone::Neutral;
   if (live && rec) {
@@ -351,23 +482,111 @@ void build_session(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   } else if (rec) {
     text = "Recording";
     tone = Tone::Bad;
+  } else if (n.reconnecting > 0) {
+    text = "Reconnecting\xE2\x80\xA6";
+    tone = Tone::Warn;
   } else if (transitioning) {
     text = "Working\xE2\x80\xA6";
     tone = Tone::Warn;
-  } else if (scene_visibility(snap).any()) {
+  } else if (any_video) {
     text = "Previewing";
     tone = Tone::Good;
   } else {
     text = "Idle";
   }
+  if (n.reconnecting > 0 && (live || rec)) text += "  \xE2\x80\xA2  Reconnecting";
   if (failed) {
     text += "  \xE2\x80\xA2  Needs attention";
     if (!live && !rec && !transitioning) tone = Tone::Bad;
   }
   v.session = {text, tone};
+  if (const Scene* scene = snap.scene.active_scene()) v.session_detail = "Scene: " + scene->name;
   if (ui.preview_drops > 0) {
-    v.session_detail = "Preview skipped " + std::to_string(ui.preview_drops) + " frames";
+    v.session_detail += "  \xE2\x80\xA2  Preview skipped " + std::to_string(ui.preview_drops) + " frames";
   }
+}
+
+FieldView field_view(string label, const FieldState& state, string placeholder) {
+  FieldView f;
+  f.label = std::move(label);
+  f.text = state.text;
+  f.cursor = std::min(state.cursor, state.text.size());
+  f.placeholder = std::move(placeholder);
+  return f;
+}
+
+void build_prompt(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  if (!ui.prompt) return;
+  const auto& p = *ui.prompt;
+  const Scene* subject = snap.scene.find(p.scene);
+  const string name = subject ? subject->name : string{};
+  PromptView out;
+  out.cancel = {"Cancel", true, false, false, Tone::Neutral};
+  out.confirm = {"Save", true, false, false, Tone::Neutral};
+  switch (p.kind) {
+    case ScenePrompt::Kind::New:
+      out.title = "New scene";
+      out.body = "It starts with the screen filling both canvases.";
+      out.confirm.label = "Create";
+      break;
+    case ScenePrompt::Kind::Duplicate:
+      out.title = "Duplicate scene";
+      out.body = "A copy of \xE2\x80\x9C" + name + "\xE2\x80\x9D with the same layers.";
+      out.confirm.label = "Duplicate";
+      break;
+    case ScenePrompt::Kind::Rename:
+      out.title = "Rename scene";
+      break;
+    case ScenePrompt::Kind::Remove:
+      out.title = "Remove scene?";
+      out.body = "\xE2\x80\x9C" + name + "\xE2\x80\x9D and its layers on both canvases are deleted.";
+      if (p.scene == snap.scene.active && !snap.outputs_idle()) {
+        out.body += " Viewers switch to another scene.";
+      }
+      out.confirm = {"Remove", true, false, false, Tone::Bad};
+      out.destructive = true;
+      break;
+  }
+  if (p.kind != ScenePrompt::Kind::Remove) {
+    out.field = field_view("Name", p.name, default_scene_name(snap, p));
+  }
+  v.prompt = std::move(out);
+}
+
+void build_editor(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  if (!ui.editor) return;
+  const auto& e = *ui.editor;
+  const DestinationState* existing = e.id ? snap.destination(e.id) : nullptr;
+  EditorView out;
+  out.title = existing ? "Edit destination" : "Add destination";
+  out.name = field_view("Name", e.name,
+                        existing ? existing->name : default_destination_name(snap));
+  out.endpoint = field_view("Server URL", e.endpoint, "rtmps://live.example.com/app");
+  const bool stored = existing && existing->destination.key_set;
+  out.key = field_view("Stream key", e.key,
+                       stored ? "Key stored \xE2\x80\x94 type to replace it" : "Paste or type the key");
+  // Never the key itself: one bullet per typed code point.
+  const string bullet = "\xE2\x80\xA2";
+  out.key.text.clear();
+  for (std::size_t n = utf8_length(e.key.text); n > 0; --n) out.key.text += bullet;
+  out.key.cursor = utf8_length(std::string_view(e.key.text).substr(
+                       0, std::min(e.key.cursor, e.key.text.size()))) *
+                   bullet.size();
+  out.canvas = e.canvas;
+  const auto starts = [&](std::string_view prefix) {
+    return std::string_view(e.endpoint.text).starts_with(prefix);
+  };
+  if (!e.endpoint.text.empty() && !starts("rtmp://") && !starts("rtmps://")) {
+    out.hint = "The server URL must start with rtmp:// or rtmps://";
+  } else if (snap.broadcasting && (!existing || existing->enabled)) {
+    out.hint = "The broadcast is running: it connects as soon as you save.";
+  } else {
+    out.hint = "The key stays hidden and is not written to logs.";
+  }
+  out.save = {existing ? "Save" : "Add", true, false, false, Tone::Neutral};
+  out.cancel = {"Cancel", true, false, false, Tone::Neutral};
+  if (existing) out.remove = Button{"Remove", !existing->busy(), false, false, Tone::Bad};
+  v.editor = std::move(out);
 }
 
 void build_menu(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -392,16 +611,16 @@ void build_dialog(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   DialogView d;
   const bool rec = snap.recording.phase == RecordingPhase::Recording ||
                    snap.recording.phase == RecordingPhase::Starting;
-  const bool live = snap.stream.phase == StreamPhase::Live ||
-                    snap.stream.phase == StreamPhase::Connecting;
+  const bool live = std::any_of(snap.destinations.begin(), snap.destinations.end(),
+                                [](const DestinationState& x) { return x.busy(); });
   d.title = "Outputs are still running";
   if (ui.closing) {
     d.waiting = true;
-    d.body = "Stopping. OBSUnix closes once the recording is finalized and the stream has ended.";
+    d.body = "Stopping. OBSUnix closes once the recording is finalized and the broadcast has ended.";
   } else if (rec && live) {
-    d.body = "A recording and a live stream are active. Closing now would end both.";
+    d.body = "A recording and a broadcast are active. Closing now would end both.";
   } else if (live) {
-    d.body = "A live stream is active. Closing now would end it.";
+    d.body = "A broadcast is active. Closing now would end it.";
   } else {
     d.body = "A recording is in progress. Closing now would finish and save it first.";
   }
@@ -430,65 +649,171 @@ std::string layout_label(Layout layout) {
   switch (layout) {
     case Layout::ScreenOnly: return "Screen only";
     case Layout::CameraOnly: return "Camera only";
-    case Layout::ScreenWithCameraOverlay: return "Screen with camera overlay";
+    case Layout::ScreenWithCameraOverlay: return "Screen + camera";
   }
   return {};
 }
 
+std::string canvas_label(CanvasId canvas) {
+  return canvas == CanvasId::Horizontal ? "Horizontal" : "Vertical";
+}
+
+std::string source_label(SourceSlot slot) {
+  switch (slot) {
+    case SourceSlot::Screen: return "Screen";
+    case SourceSlot::Camera: return "Camera";
+    case SourceSlot::Microphone: return "Microphone";
+  }
+  return {};
+}
+
+std::string public_endpoint(std::string_view endpoint) {
+  if (endpoint.empty()) return "no server";
+  const auto scheme = endpoint.find("://");
+  if (scheme == std::string_view::npos) return "not an rtmp:// URL";
+  const auto host_start = scheme + 3;
+  const auto host_end = std::min(endpoint.find_first_of("/?#", host_start), endpoint.size());
+  auto host = endpoint.substr(host_start, host_end - host_start);
+  if (const auto at = host.rfind('@'); at != std::string_view::npos) host.remove_prefix(at + 1);
+  return host.empty() ? "no server" : string(host);
+}
+
+SourceSlot selected_layer(const Snapshot& snap, const LocalUi& ui) {
+  if (ui.layer) return *ui.layer;
+  if (const Scene* scene = snap.scene.active_scene()) {
+    const auto& layers = scene->canvas(ui.canvas).layers;
+    if (layers[1].visible) return layers[1].slot;
+    if (layers[0].visible) return layers[0].slot;
+    return layers[1].slot;
+  }
+  return SourceSlot::Screen;
+}
+
+std::string default_scene_name(const Snapshot& snap, const ScenePrompt& prompt) {
+  const auto taken = [&](const string& name) {
+    return std::any_of(snap.scene.scenes.begin(), snap.scene.scenes.end(),
+                       [&](const Scene& s) { return s.name == name; });
+  };
+  const Scene* subject = snap.scene.find(prompt.scene);
+  if (prompt.kind == ScenePrompt::Kind::Rename) return subject ? subject->name : "Scene";
+  if (prompt.kind == ScenePrompt::Kind::Duplicate && subject) {
+    string name = subject->name + " copy";
+    for (int n = 2; taken(name); ++n) name = subject->name + " copy " + std::to_string(n);
+    return name;
+  }
+  for (std::size_t n = snap.scene.scenes.size() + 1;; ++n) {
+    const string name = "Scene " + std::to_string(n);
+    if (!taken(name)) return name;
+  }
+}
+
+std::string default_destination_name(const Snapshot& snap) {
+  const auto taken = [&](const string& name) {
+    return std::any_of(snap.destinations.begin(), snap.destinations.end(),
+                       [&](const DestinationState& d) { return d.name == name; });
+  };
+  for (std::size_t n = snap.destinations.size() + 1;; ++n) {
+    const string name = "Destination " + std::to_string(n);
+    if (!taken(name)) return name;
+  }
+}
+
 StudioView build_view(const Snapshot& snap, const LocalUi& ui) {
   StudioView v;
-  build_preview(snap, v.preview);
+  build_scenes(snap, ui, v);
+  build_canvases(snap, ui, v);
+  build_layer_panel(ui, v);
   build_layouts(snap, ui, v);
   v.screen = build_source_row(snap.source(SourceSlot::Screen), ui);
   v.camera = build_source_row(snap.source(SourceSlot::Camera), ui);
   build_mic(snap, ui, v);
   build_location(snap, ui, v);
-  build_destination(snap, ui, v);
   build_recording(snap, ui, v);
-  build_stream(snap, ui, v);
+  build_broadcast(snap, ui, v);
   build_session(snap, ui, v);
-  build_menu(snap, ui, v);
-  build_dialog(snap, ui, v);
   v.notice = ui.notice;
+  // One modal layer at a time; the close dialog wins.
+  build_dialog(snap, ui, v);
+  if (!v.dialog) build_editor(snap, ui, v);
+  if (!v.dialog && !v.editor) build_prompt(snap, ui, v);
+  if (!v.dialog && !v.editor && !v.prompt) build_menu(snap, ui, v);
   return v;
 }
 
 std::vector<ControlId> focus_order(const StudioView& v) {
   std::vector<ControlId> order;
+  const auto add = [&](ControlId id, bool enabled = true) {
+    if (enabled) order.push_back(id);
+  };
   if (v.dialog) {
-    order.push_back(control(Action::KeepOpen));
-    if (v.dialog->stop_and_close.enabled) order.push_back(control(Action::StopOutputsAndClose));
+    add(control(Action::KeepOpen));
+    add(control(Action::StopOutputsAndClose), v.dialog->stop_and_close.enabled);
+    return order;
+  }
+  if (v.editor) {
+    add(control(Action::FieldDestinationName));
+    add(control(Action::FieldEndpoint));
+    add(control(Action::FieldKey));
+    for (const CanvasId c : kAllCanvases) add(control(Action::DestinationCanvas, c));
+    add(control(Action::DeleteDestination), v.editor->remove && v.editor->remove->enabled);
+    add(control(Action::CancelDestination));
+    add(control(Action::SaveDestination));
+    return order;
+  }
+  if (v.prompt) {
+    add(control(Action::FieldSceneName), v.prompt->field.has_value());
+    add(control(Action::CancelPrompt));
+    add(control(Action::ConfirmPrompt));
     return order;
   }
   if (v.menu) {
     for (std::size_t i = 0; i <= v.menu->items.size(); ++i) {
-      order.push_back(control(Action::PickMenuItem, static_cast<int>(i)));
+      add(control(Action::PickMenuItem, static_cast<std::int64_t>(i)));
     }
     return order;
   }
-  for (const auto& l : v.layouts) order.push_back(control(Action::SetLayout, static_cast<int>(l.layout)));
+
+  // Left column: scenes, then layers.
+  for (const auto& row : v.scenes.rows) add(control(Action::SelectScene, row.id));
+  add(control(Action::NewScene), v.scenes.create.enabled);
+  add(control(Action::DuplicateScene), v.scenes.duplicate.enabled);
+  add(control(Action::RenameScene), v.scenes.rename.enabled);
+  add(control(Action::RemoveScene), v.scenes.remove.enabled);
+  for (const CanvasId c : kAllCanvases) add(control(Action::EditCanvas, c));
+  for (const auto& row : v.layers.rows) {
+    add(control(Action::ToggleLayer, row.slot));
+    add(control(Action::SelectLayer, row.slot));
+    add(control(Action::SwapLayers, row.slot));
+  }
+  add(control(Action::FillLayer), v.layers.fill.enabled);
+
+  // Center: presets, the canvases, sources and audio.
+  for (const auto& l : v.layouts) add(control(Action::SetLayout, l.layout));
+  for (const CanvasId c : kAllCanvases) add(control(Action::Canvas, c));
   const auto add_source = [&](const SourceRow& r) {
-    const int slot = static_cast<int>(r.slot);
-    order.push_back(control(Action::ChooseSource, slot));
-    if (r.remove.enabled) order.push_back(control(Action::RemoveSource, slot));
+    add(control(Action::ChooseSource, r.slot));
+    add(control(Action::RemoveSource, r.slot), r.remove.enabled);
   };
   add_source(v.screen);
   add_source(v.camera);
   add_source(v.mic.device);
-  order.push_back(control(Action::ToggleMute));
-  order.push_back(control(Action::MicGain));
-  if (v.location.enabled) order.push_back(control(Action::EditLocation));
-  if (v.recording.choose_folder && v.recording.choose_folder->enabled) {
-    order.push_back(control(Action::ChooseRecordingFolder));
+  add(control(Action::MicGain));
+  add(control(Action::ToggleMute));
+
+  // Right column: recording, then the broadcast.
+  add(control(Action::EditLocation), v.location.enabled);
+  add(control(Action::ChooseRecordingFolder),
+      v.recording.choose_folder && v.recording.choose_folder->enabled);
+  add(control(Action::ToggleRecording), v.recording.action.enabled);
+  add(control(Action::OpenFolder), v.recording.show_open_folder);
+  for (const auto& row : v.broadcast.rows) {
+    add(control(Action::ToggleDestination, row.id));
+    add(control(Action::RetryDestination, row.id), row.retry && row.retry->enabled);
+    add(control(Action::EditDestination, row.id), row.edit.enabled);
   }
-  if (v.recording.action.enabled) order.push_back(control(Action::ToggleRecording));
-  if (v.recording.show_open_folder) order.push_back(control(Action::OpenFolder));
-  if (v.endpoint.enabled) {
-    order.push_back(control(Action::EditEndpoint));
-    order.push_back(control(Action::EditKey));
-  }
-  if (v.stream.action.enabled) order.push_back(control(Action::ToggleStreaming));
-  if (v.notice) order.push_back(control(Action::DismissNotice));
+  add(control(Action::AddDestination));
+  add(control(Action::ToggleBroadcast), v.broadcast.action.enabled);
+  add(control(Action::DismissNotice), v.notice.has_value());
   return order;
 }
 

@@ -107,6 +107,17 @@ OBSUNIX_TEST(the_preview_is_letterboxed_into_its_box) {
   CHECK(same_rgb(img.pixel(190, 50), rgb(0x000000)));
 }
 
+OBSUNIX_TEST(the_vertical_surface_takes_the_vertical_picture) {
+  DrawList ops;
+  ops.push_back(PreviewSurface{{0, 0, 40, 40}, 0});
+  ops.push_back(PreviewSurface{{50, 0, 40, 40}, 1});
+  const auto green = make_test_video_frame(8, 8, PixelFormat::Bgra8, 0xFF00FF00, std::chrono::nanoseconds(0));
+  const auto red = make_test_video_frame(8, 8, PixelFormat::Bgra8, 0xFFFF0000, std::chrono::nanoseconds(0));
+  const auto img = render(ops, {100, 40}, 1.0f, nullptr, &green, &red);
+  CHECK(same_rgb(img.pixel(20, 20), rgb(0x00FF00)));
+  CHECK(same_rgb(img.pixel(70, 20), rgb(0xFF0000)));
+}
+
 OBSUNIX_TEST(png_files_have_a_valid_header_and_size) {
   Image img;
   img.width = 3;
@@ -139,10 +150,16 @@ OBSUNIX_TEST(the_studio_paints_real_text_and_the_accent_color) {
   const auto without_text = render(frame.ops, {1280, 800}, 1.0f, nullptr, nullptr);
   CHECK(with_text.rgba != without_text.rgba);  // text actually drew pixels
 
-  // The selected layout (Screen only) is accent colored; the window is dark.
+  // The active scene is accent colored; the window is dark.
   CHECK(same_rgb(with_text.pixel(2, 2), theme::kWindow));
   bool accent = false;
-  for (int x = 20; x < 300 && !accent; x += 4) accent = same_rgb(with_text.pixel(x, 22), theme::kAccent);
+  for (const auto& h : frame.hits) {
+    if (h.id.action == Action::SelectScene) {
+      accent = same_rgb(with_text.pixel(static_cast<int>(h.rect.x) + 4,
+                                        static_cast<int>(h.rect.y + h.rect.h / 2)),
+                        theme::kAccent);
+    }
+  }
   CHECK(accent);
 }
 
