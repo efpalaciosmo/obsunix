@@ -30,30 +30,71 @@ std::int64_t count_in(std::int64_t ns, std::int64_t per_second) {
   return (ns / kNs) * per_second + (ns % kNs) * per_second / kNs;
 }
 
+std::optional<Size> size_of(const std::optional<VideoFrame>& f) {
+  return f ? std::optional<Size>{Size{f->width, f->height}} : std::nullopt;
+}
+
+// A preview the UI has not taken for this long is not being watched.
+constexpr std::uint32_t kUnwatchedAfterSeconds = 2;
+
+// One encode graph. Owned by the tick thread; `fault` is set by GStreamer.
+struct EncoderSlot {
+  std::unique_ptr<EncoderPipeline> pipeline;
+  bool broken = false;  // failed; not retried while it stays wanted
+  std::atomic<bool> fault{false};
+};
+
+// Everything one canvas owns. Tick thread only, except the atomics.
+struct Canvas {
+  Canvas(CanvasId canvas_id, Size size, PreviewMailbox* mailbox)
+      : id(canvas_id), compositor(size.width, size.height), preview(mailbox) {}
+
+  const CanvasId id;
+  Compositor compositor;
+  PreviewMailbox* const preview;  // null: this canvas has no preview
+
+  // The last composed picture and what it was made from.
+  bool composed = false;
+  std::vector<Placement> plan;
+  std::shared_ptr<const FrameStorage> screen, camera;
+  VideoFrame result;
+
+  // Whether the UI takes the preview, learned from the mailbox's drop counter.
+  std::uint32_t unclaimed_ticks = 0;
+  std::uint64_t seen_drops = 0;
+
+  EncoderSlot video;
+  std::atomic<bool> keyframe_wanted{false};
+
+  std::atomic<std::uint64_t> compositions{0}, video_packets{0}, keyframes{0}, encoder_starts{0};
+  std::atomic<bool> encoder_running{false};
+};
+
 }  // namespace
 
 struct MediaEngine::Impl {
-  Impl(const MediaConfig& c, Clock& clk, PreviewMailbox& pv)
+  Impl(const MediaConfig& c, Clock& clk, PreviewMailbox& horizontal, PreviewMailbox* vertical)
       : cfg(c),
         clock(clk),
-        preview(pv),
-        compositor(c.width, c.height),
+        canvases{{CanvasId::Horizontal, {c.width, c.height}, &horizontal},
+                 {CanvasId::Vertical, {c.height, c.width}, vertical}},
         timeline(c.audio_sample_rate, c.audio_chunk_frames,
                  c.audio_sample_rate * c.audio_prefill_ms / 1000,
                  c.audio_sample_rate * c.audio_max_buffer_ms / 1000),
-        encoders(select_encoders(c.video_encoder, c.audio_encoder)) {}
+        encoders(select_encoders(c.video_encoder, c.audio_encoder)) {
+    apply_preset(scene, Layout::ScreenOnly);
+  }
 
   MediaConfig cfg;
   Clock& clock;
-  PreviewMailbox& preview;
-  Compositor compositor;
+  Canvas canvases[2];  // indexed by canvas_index()
   AudioTimeline timeline;
   std::expected<EncoderInfo, Reason> encoders;
   std::unique_ptr<PacketRouter> router;
 
   // ---- scene and sources ----
-  std::atomic<Layout> layout{Layout::ScreenOnly};
   std::mutex src_mutex;
+  Scene scene;
   std::optional<VideoFrame> frames[2];  // Screen, Camera
   SessionId active[3];
   std::uint64_t retired[3] = {0, 0, 0};  // sessions <= this value are never adopted
@@ -65,22 +106,11 @@ struct MediaEngine::Impl {
   MediaTime origin{};
   std::int64_t next_video = 0;
   std::int64_t next_audio = 0;
-  std::unique_ptr<EncoderPipeline> encoder;
-  bool encoder_broken = false;
-  std::atomic<bool> demand{false};
-  std::atomic<bool> keyframe_wanted{false};
-  std::atomic<bool> encoder_fault{false};
+  EncoderSlot audio;
+  bool unavailable_reported = false;
 
-  struct ComposeCache {
-    bool valid = false;
-    Layout layout = Layout::ScreenOnly;
-    std::shared_ptr<const FrameStorage> screen, camera;
-    VideoFrame result;
-  } cache;
-
-  std::atomic<std::uint64_t> frames_composed{0}, compositions{0}, frames_skipped{0};
-  std::atomic<std::uint64_t> video_packets{0}, audio_packets{0}, keyframes{0};
-  std::atomic<bool> encoder_running{false};
+  std::atomic<std::uint64_t> frames_composed{0}, frames_skipped{0}, audio_packets{0};
+  std::atomic<bool> audio_running{false};
 
   std::thread thread;
   std::mutex run_mutex;
@@ -100,73 +130,176 @@ struct MediaEngine::Impl {
   }
 
   // ---- encoder lifecycle (tick thread only) ----
-  void reconcile_encoder() {
-    const bool want = demand.load();
-    if (!want) {
-      encoder_broken = false;
-      encoder_fault.store(false);
-      if (encoder) {
-        encoder.reset();
-        router->reset_stream();
-        encoder_running.store(false);
-      }
+
+  // Tears the pipeline down if it is no longer wanted or has failed.
+  static bool retire(EncoderSlot& slot, bool wanted) {
+    const bool failed = wanted && slot.pipeline && slot.fault.load();
+    if (!wanted) slot.broken = false;
+    if (failed) slot.broken = true;
+    if (!slot.pipeline || (wanted && !failed)) return false;
+    slot.pipeline.reset();
+    return true;
+  }
+
+  bool launch(EncoderSlot& slot, const EncoderConfig& config, EncoderPipeline::Callbacks callbacks) {
+    slot.fault.store(false);
+    auto made = EncoderPipeline::create(config, *encoders, origin, std::move(callbacks));
+    if (!made) {
+      slot.broken = true;
+      report_fault(made.error());
+      return false;
+    }
+    slot.pipeline = std::move(*made);
+    return true;
+  }
+
+  EncoderConfig encoder_config() const {
+    EncoderConfig ec;
+    ec.fps = cfg.fps;
+    ec.video_bitrate_kbps = cfg.video_bitrate_kbps;
+    ec.audio_bitrate_kbps = cfg.audio_bitrate_kbps;
+    ec.sample_rate = cfg.audio_sample_rate;
+    ec.keyframe_interval_frames = cfg.keyframe_interval_frames;
+    ec.blocking = !cfg.run_thread;
+    return ec;
+  }
+
+  void reconcile_audio(bool wanted) {
+    if (retire(audio, wanted)) {
+      router->reset_audio();
+      audio_running.store(false);
+    }
+    if (!wanted || audio.pipeline || audio.broken) return;
+    EncoderConfig ec = encoder_config();
+    ec.video = false;
+    EncoderPipeline::Callbacks cbs;
+    cbs.config = [this](EncodedPacket p) { router->publish_config(p); };
+    cbs.packet = [this](EncodedPacket p) {
+      audio_packets.fetch_add(1, std::memory_order_relaxed);
+      router->publish(p);
+    };
+    cbs.fault = [this](Reason r) {
+      audio.fault.store(true);
+      report_fault(r);
+    };
+    if (launch(audio, ec, std::move(cbs))) audio_running.store(true);
+  }
+
+  void reconcile_video(Canvas& c, bool wanted) {
+    if (retire(c.video, wanted)) {
+      router->reset_video(c.id);
+      c.encoder_running.store(false);
+    }
+    if (!wanted || c.video.broken) return;
+    if (c.video.pipeline) {
+      if (c.keyframe_wanted.exchange(false)) c.video.pipeline->request_keyframe();
       return;
     }
-    if (encoder && encoder_fault.load()) {
-      encoder.reset();
-      router->reset_stream();
-      encoder_running.store(false);
-      encoder_broken = true;
+    EncoderConfig ec = encoder_config();
+    ec.audio = false;
+    ec.width = c.compositor.canvas().width;
+    ec.height = c.compositor.canvas().height;
+    EncoderPipeline::Callbacks cbs;
+    cbs.config = [this, &c](EncodedPacket p) { router->publish_config(p, c.id); };
+    cbs.packet = [this, &c](EncodedPacket p) {
+      c.video_packets.fetch_add(1, std::memory_order_relaxed);
+      if (p.keyframe) c.keyframes.fetch_add(1, std::memory_order_relaxed);
+      router->publish(p, c.id);
+    };
+    cbs.fault = [this, &c](Reason r) {
+      c.video.fault.store(true);
+      r.message += " (" + std::string(to_string(c.id)) + " canvas)";
+      report_fault(r);
+    };
+    c.keyframe_wanted.store(false);  // the first frame is a keyframe
+    if (launch(c.video, ec, std::move(cbs))) {
+      c.encoder_starts.fetch_add(1, std::memory_order_relaxed);
+      c.encoder_running.store(true);
     }
-    if (!encoder && !encoder_broken) {
-      if (!encoders) {
-        encoder_broken = true;
-        report_fault(encoders.error());
-        return;
-      }
-      EncoderConfig ec;
-      ec.width = cfg.width;
-      ec.height = cfg.height;
-      ec.fps = cfg.fps;
-      ec.video_bitrate_kbps = cfg.video_bitrate_kbps;
-      ec.audio_bitrate_kbps = cfg.audio_bitrate_kbps;
-      ec.sample_rate = cfg.audio_sample_rate;
-      ec.keyframe_interval_frames = cfg.keyframe_interval_frames;
-      ec.blocking = !cfg.run_thread;
+  }
 
-      EncoderPipeline::Callbacks cbs;
-      cbs.config = [this](EncodedPacket p) { router->publish_config(p); };
-      cbs.packet = [this](EncodedPacket p) {
-        if (p.track == TrackKind::Video) {
-          video_packets.fetch_add(1, std::memory_order_relaxed);
-          if (p.keyframe) keyframes.fetch_add(1, std::memory_order_relaxed);
-        } else {
-          audio_packets.fetch_add(1, std::memory_order_relaxed);
-        }
-        router->publish(p);
-      };
-      cbs.fault = [this](Reason r) {
-        encoder_fault.store(true);
-        report_fault(r);
-      };
-      auto made = EncoderPipeline::create(ec, *encoders, origin, std::move(cbs));
-      if (!made) {
-        encoder_broken = true;
-        report_fault(made.error());
-        return;
-      }
-      encoder = std::move(*made);
-      encoder_running.store(true);
-      keyframe_wanted.store(false);  // the first frame is a keyframe
+  // Demand is read from the router on every tick rather than tracked from
+  // callbacks, so sinks coming and going on other threads cannot desynchronize it.
+  void reconcile_encoders() {
+    const bool wanted[2] = {router->has_outputs(CanvasId::Horizontal),
+                            router->has_outputs(CanvasId::Vertical)};
+    const bool any = wanted[0] || wanted[1];
+    if (!encoders) {
+      if (any && !unavailable_reported) report_fault(encoders.error());
+      unavailable_reported = any;
+      return;
     }
-    if (encoder && keyframe_wanted.exchange(false)) encoder->request_keyframe();
+    reconcile_audio(any);
+    // Without audio no sink can start, so no picture is encoded either.
+    for (Canvas& c : canvases) reconcile_video(c, wanted[canvas_index(c.id)] && !audio.broken);
+  }
+
+  // ---- composition (tick thread only) ----
+
+  struct Inputs {
+    Scene scene;
+    std::optional<VideoFrame> screen, camera;
+  };
+
+  // Brings the canvas picture up to date. A canvas that is neither encoded nor
+  // watched costs no pixel work: its preview keeps repeating the last picture,
+  // which is redone only when the layers themselves change (so a removed source
+  // does not linger).
+  void compose(Canvas& c, const Inputs& in) {
+    const bool watched = c.preview && c.unclaimed_ticks < cfg.fps * kUnwatchedAfterSeconds;
+    const bool live = c.video.pipeline || watched;
+    if (!live && !c.preview) {
+      c.composed = false;
+      c.screen.reset();
+      c.camera.reset();
+      c.result = {};
+      return;
+    }
+    const auto plan = plan_canvas(c.compositor.canvas(), in.scene.canvas(c.id), size_of(in.screen),
+                                  size_of(in.camera));
+    // Only the sources that are drawn count: a hidden camera does not redo the canvas.
+    std::shared_ptr<const FrameStorage> screen, camera;
+    for (const Placement& p : plan) {
+      if (p.slot == SourceSlot::Screen) screen = in.screen->storage;
+      else camera = in.camera->storage;
+    }
+    if (!c.composed || c.plan != plan || (live && (c.screen != screen || c.camera != camera))) {
+      c.result = c.compositor.compose(plan, in.screen ? &*in.screen : nullptr,
+                                      in.camera ? &*in.camera : nullptr, MediaTime{});
+      c.plan = plan;
+      c.screen = std::move(screen);
+      c.camera = std::move(camera);
+      c.composed = true;
+      c.compositions.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (!live) {  // do not hold capture buffers for a picture nobody follows
+      c.screen.reset();
+      c.camera.reset();
+    }
+  }
+
+  // Hands the canvas picture to its preview and encoder.
+  void deliver(Canvas& c, MediaTime at, bool first_of_tick) {
+    if (!c.composed) return;
+    VideoFrame f = c.result;
+    f.pts = origin + at;
+    if (c.preview) {
+      c.preview->publish(f);
+      if (first_of_tick) {
+        // A drop here means the UI did not take what the previous tick left.
+        const bool dropped = c.preview->dropped() != c.seen_drops;
+        c.unclaimed_ticks = !dropped ? 0 : std::min(c.unclaimed_ticks + 1, cfg.fps * kUnwatchedAfterSeconds);
+      }
+      c.seen_drops = c.preview->dropped();
+    }
+    if (c.video.pipeline) c.video.pipeline->push_video(f, at);
   }
 
   // ---- one step of the media clock ----
   MediaTime advance(MediaTime now) {
     std::lock_guard tick(tick_mutex);
     if (!started) return now + milliseconds(10);
-    reconcile_encoder();
+    reconcile_encoders();
 
     const MediaTime rel = now - origin;
     const std::int64_t fps = cfg.fps;
@@ -175,8 +308,7 @@ struct MediaEngine::Impl {
     auto video_pts = [&](std::int64_t n) { return MediaTime(scale_ns(n, fps)); };
     auto audio_pts = [&](std::int64_t m) { return MediaTime(scale_ns(m * chunk, rate)); };
 
-    // Audio first: an offline (blocking) encoder only reaches PLAYING once both
-    // branches have data, so the first chunk must not wait behind blocked video.
+    // Audio first, so an output's sound never waits behind video work.
     // One chunk per audio period; silence when the mic has nothing.
     {
       const std::int64_t complete = count_in(rel.count(), rate) / chunk;
@@ -184,52 +316,35 @@ struct MediaEngine::Impl {
       while (rel >= audio_pts(next_audio + 1)) {
         const MediaTime at = audio_pts(next_audio);
         AudioBlock block = timeline.pull(origin + at);
-        if (encoder) encoder->push_audio(block, at);
+        if (audio.pipeline) audio.pipeline->push_audio(block, at);
         ++next_audio;
       }
     }
 
-    // Video: one scene frame per tick of the frame clock. The preview and the
-    // encoder receive the same composed frame.
+    // Video: one picture per canvas and tick of the frame clock, both made from
+    // the same source frames. A canvas's preview and encoder get the same one.
     if (rel >= video_pts(next_video)) {
       const std::int64_t due = count_in(rel.count(), fps) - next_video + 1;
       if (due > kMaxVideoCatchup) {
         next_video += due - 1;
         frames_skipped.fetch_add(static_cast<std::uint64_t>(due - 1), std::memory_order_relaxed);
       }
-      compose_if_changed();
-      while (rel >= video_pts(next_video)) {
-        VideoFrame f = cache.result;
-        const MediaTime at = video_pts(next_video);
-        f.pts = origin + at;
-        preview.publish(f);
-        if (encoder) encoder->push_video(f, at);
+      Inputs in;
+      {
+        std::lock_guard lock(src_mutex);
+        in.scene = scene;
+        in.screen = frames[0];
+        in.camera = frames[1];
+      }
+      for (Canvas& c : canvases) compose(c, in);
+      for (bool first = true; rel >= video_pts(next_video); first = false) {
+        for (Canvas& c : canvases) deliver(c, video_pts(next_video), first);
         frames_composed.fetch_add(1, std::memory_order_relaxed);
         ++next_video;
       }
     }
 
     return origin + std::min(video_pts(next_video), audio_pts(next_audio + 1));
-  }
-
-  void compose_if_changed() {
-    std::optional<VideoFrame> s, c;
-    {
-      std::lock_guard lock(src_mutex);
-      s = frames[0];
-      c = frames[1];
-    }
-    const Layout l = layout.load();
-    const auto* sp = s ? s->storage.get() : nullptr;
-    const auto* cp = c ? c->storage.get() : nullptr;
-    if (cache.valid && cache.layout == l && cache.screen.get() == sp && cache.camera.get() == cp) return;
-
-    cache.result = compositor.compose(l, s ? &*s : nullptr, c ? &*c : nullptr, MediaTime{});
-    cache.layout = l;
-    cache.screen = s ? s->storage : nullptr;
-    cache.camera = c ? c->storage : nullptr;
-    cache.valid = true;
-    compositions.fetch_add(1, std::memory_order_relaxed);
   }
 
   void run() {
@@ -251,23 +366,18 @@ struct MediaEngine::Impl {
 MediaEngine::MediaEngine(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 
 std::expected<std::unique_ptr<MediaEngine>, Reason> MediaEngine::create(
-    const MediaConfig& config, Clock& clock, PreviewMailbox& preview) {
+    const MediaConfig& config, Clock& clock, PreviewMailbox& horizontal, PreviewMailbox* vertical) {
   if (config.width < 16 || config.height < 16 || config.width > 8192 || config.height > 8192 ||
       config.width % 2 != 0 || config.height % 2 != 0 || config.fps == 0 || config.fps > 120 ||
       config.audio_sample_rate == 0 || config.audio_chunk_frames == 0 ||
       config.keyframe_interval_frames == 0) {
     return std::unexpected(Reason{ErrorKind::Rejected, "invalid media configuration"});
   }
-  auto impl = std::make_unique<Impl>(config, clock, preview);
+  auto impl = std::make_unique<Impl>(config, clock, horizontal, vertical);
   Impl* raw = impl.get();
   PacketRouter::Hooks hooks;
-  hooks.demand_changed = [raw](bool demand) {
-    raw->demand.store(demand);
-    raw->run_cv.notify_all();
-  };
-  hooks.keyframe_wanted = [raw] {
-    raw->keyframe_wanted.store(true);
-    raw->run_cv.notify_all();
+  hooks.keyframe_wanted = [raw](CanvasId canvas) {
+    raw->canvases[canvas_index(canvas)].keyframe_wanted.store(true);
   };
   impl->router = std::make_unique<PacketRouter>(config.output_queue_limit_bytes, std::move(hooks));
   return std::unique_ptr<MediaEngine>(new MediaEngine(std::move(impl)));
@@ -284,7 +394,10 @@ void MediaEngine::start() {
     i.origin = i.clock.now();
     i.next_video = 0;
     i.next_audio = 0;
-    i.cache.valid = false;
+    for (auto& c : i.canvases) {
+      c.composed = false;
+      c.unclaimed_ticks = 0;
+    }
   }
   if (i.cfg.run_thread) {
     {
@@ -311,25 +424,38 @@ void MediaEngine::stop() {
       return;
     }
     i.started = false;
-    if (i.encoder) i.encoder->finish();  // flush: queued packets reach the outputs
+    // Flush: queued packets reach the outputs.
+    for (auto& c : i.canvases) {
+      if (c.video.pipeline) c.video.pipeline->finish();
+    }
+    if (i.audio.pipeline) i.audio.pipeline->finish();
   }
   i.router->drain(std::chrono::seconds(2));
-  i.router->shutdown();  // sets demand=false through the hook
+  i.router->shutdown();
   {
     std::lock_guard tick(i.tick_mutex);
-    i.encoder.reset();
-    i.router->reset_stream();
-    i.encoder_running.store(false);
-    i.encoder_broken = false;
-    i.encoder_fault.store(false);
-    i.demand.store(false);
+    for (auto& c : i.canvases) i.reconcile_video(c, false);
+    i.reconcile_audio(false);
+    i.unavailable_reported = false;
   }
 }
 
 MediaTime MediaEngine::advance_to(MediaTime now) { return impl_->advance(now); }
 
-void MediaEngine::set_layout(Layout layout) { impl_->layout.store(layout); }
-Layout MediaEngine::layout() const { return impl_->layout.load(); }
+void MediaEngine::set_scene(const Scene& scene) {
+  std::lock_guard lock(impl_->src_mutex);
+  impl_->scene = scene;
+}
+
+void MediaEngine::set_layout(Layout layout) {
+  std::lock_guard lock(impl_->src_mutex);
+  apply_preset(impl_->scene, layout);
+}
+
+Layout MediaEngine::layout() const {
+  std::lock_guard lock(impl_->src_mutex);
+  return impl_->scene.layout;
+}
 void MediaEngine::set_mic_settings(MicSettings mic) { impl_->timeline.set_mic(mic); }
 
 void MediaEngine::activate_source(SourceSlot slot, SessionId session) {
@@ -419,15 +545,25 @@ MediaStats MediaEngine::stats() const {
   const Impl& i = *impl_;
   MediaStats s;
   s.frames_composed = i.frames_composed.load();
-  s.compositions = i.compositions.load();
   s.frames_skipped = i.frames_skipped.load();
   s.source_frames_rejected = i.rejected.load();
-  s.preview_frames_dropped = i.preview.dropped();
-  s.video_packets = i.video_packets.load();
   s.audio_packets = i.audio_packets.load();
-  s.keyframes = i.keyframes.load();
-  s.encoder_running = i.encoder_running.load();
-  s.layout = i.layout.load();
+  s.encoder_running = i.audio_running.load();
+  for (const auto& c : i.canvases) {
+    CanvasStats& out = s.canvases[canvas_index(c.id)];
+    out.compositions = c.compositions.load();
+    out.preview_frames_dropped = c.preview ? c.preview->dropped() : 0;
+    out.video_packets = c.video_packets.load();
+    out.keyframes = c.keyframes.load();
+    out.encoder_starts = c.encoder_starts.load();
+    out.encoder_running = c.encoder_running.load();
+    s.compositions += out.compositions;
+    s.video_packets += out.video_packets;
+    s.keyframes += out.keyframes;
+    s.encoder_running = s.encoder_running || out.encoder_running;
+  }
+  s.preview_frames_dropped = s.canvases[canvas_index(CanvasId::Horizontal)].preview_frames_dropped;
+  s.layout = layout();
   s.mic = i.timeline.mic();
   s.audio = i.timeline.stats();
   s.recording = i.router->stats(OutputKind::Recording);

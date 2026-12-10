@@ -16,6 +16,10 @@
 namespace obsunix::media {
 
 struct EncoderConfig {
+  // Which branches the graph has. The engine runs one video-only graph per
+  // canvas and one audio-only graph shared by all of them.
+  bool video = true;
+  bool audio = true;
   std::uint32_t width = 1280;
   std::uint32_t height = 720;
   std::uint32_t fps = 30;
@@ -47,7 +51,7 @@ std::vector<std::string> installed_audio_encoders();
 std::expected<EncoderInfo, Reason> select_encoders(const std::string& video_override,
                                                    const std::string& audio_override);
 
-// A running encode graph:
+// A running encode graph, with either or both of:
 //   BGRA frames -> videoconvert -> H.264 -> h264parse (avc, au) -> packets
 //   F32 stereo  -> audioconvert -> AAC -> aacparse (raw)        -> packets
 // Callbacks run on GStreamer streaming threads.

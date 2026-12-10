@@ -24,7 +24,7 @@ struct OutputStats {
 };
 
 // The packet side of the media engine: routes encoded packets to the attached
-// recording and streaming outputs.
+// recording and streaming outputs and to the per-canvas subscribers.
 //
 // Attach rules (contracts.md "Encoded packets", "Output isolation"):
 //   * A newly attached sink first receives the codec configuration packets
@@ -40,10 +40,9 @@ struct OutputStats {
 class PacketRouter final : public PacketDistributor {
  public:
   struct Hooks {
-    // First output attached / last output detached.
-    std::function<void(bool demand)> demand_changed;
-    // An output is waiting for a keyframe; ask the encoder for one.
-    std::function<void()> keyframe_wanted;
+    // An output is waiting for a keyframe of `canvas`; ask that canvas's
+    // encoder for one. Called from the attaching or publishing thread.
+    std::function<void(CanvasId canvas)> keyframe_wanted;
   };
 
   PacketRouter(std::size_t queue_limit_bytes, Hooks hooks);
@@ -63,11 +62,15 @@ class PacketRouter final : public PacketDistributor {
   void publish_config(const EncodedPacket& config, CanvasId canvas = CanvasId::Horizontal);
   void publish(const EncodedPacket& packet, CanvasId canvas = CanvasId::Horizontal);
 
-  // Forgets cached configuration (the encoder was torn down). Only valid while
-  // nothing is attached.
-  void reset_stream();
+  // The video encoder of `canvas` (or the shared audio encoder) was torn down:
+  // forgets its cached configuration. Sinks that are still attached to it get no
+  // more media until a keyframe of a new encoder arrives.
+  void reset_video(CanvasId canvas);
+  void reset_audio();
 
   bool has_outputs() const;
+  // Whether any sink wants `canvas`: the demand for its video encoder.
+  bool has_outputs(CanvasId canvas) const;
   // The attach(OutputKind) subscription; empty stats when there is none.
   OutputStats stats(OutputKind output) const;
 

@@ -2,14 +2,13 @@
 #include <cmath>
 
 #include "decode_support.hpp"
+#include "engine_rig.hpp"
 #include "media_test_support.hpp"
 #include "obsunix/core.hpp"
 #include "obsunix/media/core_binder.hpp"
-#include "obsunix/media/engine.hpp"
 #include "obsunix/testing/fakes.hpp"
 #include "obsunix/testing/headless_client.hpp"
 #include "obsunix/testing/mini_test.hpp"
-#include "obsunix/testing/synthetic_media.hpp"
 
 using namespace obsunix;
 using namespace obsunix::media;
@@ -18,70 +17,8 @@ using obsunix::testing::ManualClock;
 using obsunix::testing::make_test_video_frame;
 
 namespace {
-
 using std::chrono::milliseconds;
 using std::chrono::seconds;
-
-constexpr std::uint32_t kRed = 0xFF0000, kGreen = 0x00FF00, kBlue = 0x0000FF;
-constexpr SessionId kScreenSession{11}, kCameraSession{12}, kMicSession{13};
-
-MediaConfig test_config() {
-  MediaConfig c;
-  c.width = 320;
-  c.height = 180;
-  c.video_bitrate_kbps = 1500;
-  c.run_thread = false;  // the test drives the media clock
-  return c;
-}
-
-VideoFrame solid(std::uint32_t w, std::uint32_t h, std::uint32_t rgb) {
-  return make_test_video_frame(w, h, PixelFormat::Bgra8, 0xFF000000u | rgb, MediaTime{});
-}
-
-// A manually driven engine plus a 440 Hz microphone that can be muted.
-struct Rig {
-  ManualClock clock;
-  PreviewMailbox preview;
-  std::unique_ptr<MediaEngine> engine;
-  MediaTime origin{};
-  std::uint64_t mic_frames = 0;
-  float mic_amplitude = 0.5f;
-  bool mic_on = true;
-
-  explicit Rig(MediaConfig cfg = test_config(), MediaTime start = seconds(100)) {
-    clock.set(start);
-    auto made = MediaEngine::create(cfg, clock, preview);
-    REQUIRE(made.has_value());
-    engine = std::move(*made);
-    engine->start();
-    origin = start;
-  }
-  ~Rig() { engine->stop(); }
-
-  MediaTime rel() const { return clock.now() - origin; }
-
-  // Advances the media clock by `duration` in 10 ms steps, feeding the mic.
-  void run(milliseconds duration, const std::function<void()>& each_step = {}) {
-    for (milliseconds t{0}; t < duration; t += milliseconds(10)) {
-      if (mic_on) {
-        auto s = std::make_shared<std::vector<float>>();
-        for (int i = 0; i < 480; ++i) {
-          const float v = mic_amplitude * static_cast<float>(std::sin(2 * 3.14159265358979 * 440.0 * double(mic_frames++) / 48000.0));
-          s->push_back(v);
-          s->push_back(v);
-        }
-        AudioBlock b;
-        b.frame_count = 480;
-        b.samples = s;
-        engine->on_audio_block(kMicSession, b);
-      }
-      if (each_step) each_step();
-      clock.advance(milliseconds(10));
-      engine->advance_to(clock.now());
-    }
-  }
-};
-
 }  // namespace
 
 OBSUNIX_TEST(engine_reports_which_encoders_it_selected) {
@@ -130,9 +67,7 @@ OBSUNIX_TEST(engine_preview_follows_layout_and_source_availability) {
     REQUIRE(f.has_value());
     return *f;
   };
-  const Size cv{320, 180};
-  const Rect pip = plan_layout(cv, Layout::ScreenWithCameraOverlay, Size{640, 360}, Size{640, 480})[1].destination;
-  const Rect pip_center{static_cast<int>(pip.x + pip.width / 2), static_cast<int>(pip.y + pip.height / 2), 0, 0};
+  const Point pip_center = overlay_camera_center({640, 480});
 
   rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(640, 360, kRed));
   rig.engine->on_video_frame(SourceSlot::Camera, kCameraSession, solid(640, 480, kBlue));
@@ -156,7 +91,7 @@ OBSUNIX_TEST(engine_preview_follows_layout_and_source_availability) {
   CHECK(is_color(pixel(f, 160, 90), kBlue));
   CHECK(is_color(pixel(f, 2, 2), 0x000000));  // 4:3 camera is pillarboxed
 
-  // The camera goes away: the overlay layout keeps the screen, camera-only goes blank.
+  // The camera goes away: camera-only goes blank, the overlay layout keeps the screen.
   rig.engine->clear_source(SourceSlot::Camera, kCameraSession);
   rig.run(milliseconds(100));
   CHECK(is_color(pixel(newest(), 160, 90), 0x000000));
@@ -295,7 +230,7 @@ OBSUNIX_TEST(engine_produces_a_decodable_stream_with_layout_and_mute_changes) {
     return Bgra{p[0], p[1], p[2], p[3]};
   };
   CHECK(is_color(px(first, 120, 60), kRed, 24));
-  CHECK(is_color(px(first, 270, 135), kGreen, 24));   // inset, bottom right
+  CHECK(is_color(px(first, 274, 151), kGreen, 24));   // inset, bottom right
   const auto& last = frames[frames.size() - 3];       // camera only, after the layout switch
   CHECK(is_color(px(last, 160, 90), kGreen, 24));
   CHECK(is_color(px(last, 10, 90), 0x000000, 24));    // screen gone; pillarbox of the 4:3 camera
@@ -495,11 +430,11 @@ OBSUNIX_TEST(binder_applies_scene_and_source_state_from_the_core) {
   const SessionId camera1 = fakes.camera.last_session();
   rig.engine->on_video_frame(SourceSlot::Camera, camera1, solid(640, 480, kBlue));
   rig.run(milliseconds(100));
-  const Rect pip = plan_layout(Size{320, 180}, Layout::ScreenWithCameraOverlay, Size{640, 360}, Size{640, 480})[1].destination;
+  const Point pip = overlay_camera_center({640, 480});
   auto f = rig.preview.take();
   REQUIRE(f.has_value());
   CHECK(is_color(pixel(*f, 160, 90), kRed));
-  CHECK(is_color(pixel(*f, pip.x + pip.width / 2, pip.y + pip.height / 2), kBlue));
+  CHECK(is_color(pixel(*f, pip.x, pip.y), kBlue));
 
   // A replacement is pending: the current screen keeps showing, and a stray
   // frame from the not-yet-current session is not used.
@@ -529,7 +464,8 @@ OBSUNIX_TEST(binder_applies_scene_and_source_state_from_the_core) {
   rig.run(milliseconds(100));
   f = rig.preview.take();
   REQUIRE(f.has_value());
-  CHECK(is_color(pixel(*f, 160, 90), kBlue));  // overlay layout without a screen: camera fills the canvas
+  CHECK(is_color(pixel(*f, pip.x, pip.y), kBlue));  // the camera stays in its inset
+  CHECK(is_color(pixel(*f, 160, 90), 0x000000));    // and nothing takes the screen's place
 
   // Removing the camera too leaves a blank frame.
   client.issue(RemoveSource{SourceSlot::Camera});

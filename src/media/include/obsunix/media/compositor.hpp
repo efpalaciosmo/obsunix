@@ -1,15 +1,16 @@
 #pragma once
 
-// Scene composition: layout geometry and a software compositor. No GStreamer,
+// Scene composition: layer geometry and a software compositor. No GStreamer,
 // Wayland, or EGL types appear here; the compositor works on the shared
-// VideoFrame values and produces one packed BGRA frame that the engine hands
-// to both the preview and the encoder.
+// VideoFrame values and produces one packed BGRA frame per canvas that the
+// engine hands to both that canvas's preview and its encoder.
 
 #include <cstdint>
 #include <optional>
 #include <vector>
 
 #include "obsunix/media.hpp"
+#include "obsunix/scene.hpp"
 #include "obsunix/types.hpp"
 
 namespace obsunix::media {
@@ -34,22 +35,17 @@ struct Placement {
   bool operator==(const Placement&) const = default;
 };
 
-// Picture-in-picture geometry, as fractions of the canvas.
-inline constexpr double kOverlayWidthFraction = 0.25;
-inline constexpr double kOverlayMaxHeightFraction = 0.40;
-inline constexpr double kOverlayMarginFraction = 0.02;  // of canvas width
-
-// Which sources appear where, bottom layer first. `screen` and `camera` are the
-// sizes of the frames currently available (unset when the source has no
-// frame). Rules (README "Scene layout and preview"):
-//   ScreenOnly               screen, fitted and centered; empty if no screen.
-//   CameraOnly               camera, fitted and centered; empty if no camera.
-//   ScreenWithCameraOverlay  screen fitted; camera inset at the bottom right.
-//                            Without a camera the screen stays visible; without
-//                            a screen an available camera fills the canvas.
-// Sources keep their aspect ratio (letterboxed on black). An empty result means
-// the layout has no available video and the canvas stays black.
-std::vector<Placement> plan_layout(Size canvas, Layout layout,
+// Where the visible layers of one canvas land, bottom layer first. `screen` and
+// `camera` are the sizes of the frames currently available (unset when the
+// source has no frame).
+//
+// A source is fitted, aspect kept, and centered inside its layer's box (canvas
+// fractions). `destination` is that fitted rectangle in canvas pixels; it may
+// extend past the canvas, where it is clipped. Hidden layers, sources without a
+// frame, invalid boxes, and pictures that miss the canvas entirely are left out:
+// there is no fallback that moves or enlarges another layer. An empty result is
+// a black canvas.
+std::vector<Placement> plan_canvas(Size canvas, const CanvasScene& scene,
                                    std::optional<Size> screen,
                                    std::optional<Size> camera);
 
@@ -57,7 +53,8 @@ std::vector<Placement> plan_layout(Size canvas, Layout layout,
 // so every pixel the compositor reads lies inside the storage.
 bool is_valid_frame(const VideoFrame& frame) noexcept;
 
-// Composes frames onto a fixed canvas. Not thread-safe; the engine owns one.
+// Composes frames onto a fixed canvas. Not thread-safe; the engine owns one per
+// canvas.
 //
 // Frame format assumptions: Bgra8/Rgba8 alpha is ignored (capture backends
 // often leave it undefined), YUV input is BT.709 limited range. Downscaling
@@ -69,8 +66,12 @@ class Compositor {
   Size canvas() const noexcept { return canvas_; }
 
   // Returns a new tightly packed Bgra8 frame. Null or invalid inputs count as
-  // unavailable. The result is black when the layout has no available video.
-  VideoFrame compose(Layout layout, const VideoFrame* screen,
+  // unavailable. The result is black where no layer draws.
+  VideoFrame compose(const CanvasScene& scene, const VideoFrame* screen,
+                     const VideoFrame* camera, MediaTime pts) const;
+  // The same for a plan made by plan_canvas() from these frames' sizes. A
+  // placement whose frame is missing or invalid draws nothing.
+  VideoFrame compose(const std::vector<Placement>& plan, const VideoFrame* screen,
                      const VideoFrame* camera, MediaTime pts) const;
 
  private:

@@ -1,13 +1,15 @@
 #pragma once
 
-// The media engine (packet P3): composes the scene, keeps audio and video on
-// one timeline, publishes the preview, and produces timestamped H.264/AAC
-// packets for the recording and streaming outputs.
+// The media engine (packet P3): composes the active scene onto the horizontal
+// and vertical canvases, keeps audio and video on one timeline, publishes a
+// preview per canvas, and produces timestamped H.264/AAC packets for the
+// recording and streaming outputs.
 //
 // Public interface in application values only. GStreamer stays inside the
 // implementation. See src/media/README.md for the format assumptions and
 // threading.
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <expected>
@@ -22,12 +24,14 @@
 #include "obsunix/media/audio_timeline.hpp"
 #include "obsunix/media/packet_router.hpp"
 #include "obsunix/preview.hpp"
+#include "obsunix/scene.hpp"
 #include "obsunix/types.hpp"
 
 namespace obsunix::media {
 
 struct MediaConfig {
-  // Canvas shared by the preview and the encoders (the "final framing").
+  // Size of the horizontal canvas, shared by its preview and encoder (the
+  // "final framing"). The vertical canvas is the same size turned on its side.
   std::uint32_t width = 1280;
   std::uint32_t height = 720;
   std::uint32_t fps = 30;
@@ -53,17 +57,27 @@ struct MediaConfig {
   bool run_thread = true;
 };
 
-struct MediaStats {
-  std::uint64_t frames_composed = 0;      // scene frames produced (preview and encoder)
-  std::uint64_t compositions = 0;         // frames that needed new pixel work
-  std::uint64_t frames_skipped = 0;       // dropped catching up after a stall
-  std::uint64_t source_frames_rejected = 0;  // invalid or from a replaced session
+struct CanvasStats {
+  std::uint64_t compositions = 0;  // pictures that needed new pixel work
   std::uint64_t preview_frames_dropped = 0;  // replaced in the mailbox before the UI took them
   std::uint64_t video_packets = 0;
-  std::uint64_t audio_packets = 0;
   std::uint64_t keyframes = 0;
+  std::uint64_t encoder_starts = 0;  // video encoders created for this canvas
   bool encoder_running = false;
-  Layout layout = Layout::ScreenOnly;  // as last set
+};
+
+struct MediaStats {
+  std::uint64_t frames_composed = 0;      // ticks of the frame clock
+  std::uint64_t compositions = 0;         // new pixel work, both canvases
+  std::uint64_t frames_skipped = 0;       // dropped catching up after a stall
+  std::uint64_t source_frames_rejected = 0;  // invalid or from a replaced session
+  std::uint64_t preview_frames_dropped = 0;  // horizontal preview
+  std::uint64_t video_packets = 0;        // both canvases
+  std::uint64_t audio_packets = 0;
+  std::uint64_t keyframes = 0;            // both canvases
+  bool encoder_running = false;           // any encoder, audio included
+  std::array<CanvasStats, 2> canvases;    // indexed by canvas_index()
+  Layout layout = Layout::ScreenOnly;     // preset of the scene last set
   MicSettings mic;                     // as last set; applied from the next audio chunk
   AudioStats audio;
   OutputStats recording;
@@ -72,10 +86,12 @@ struct MediaStats {
 
 class MediaEngine final : public VideoSink, public AudioSink, public PacketDistributor {
  public:
-  // Never fails because of missing encoders: the preview works without them.
-  // Check encoder_info() before starting an output.
+  // Never fails because of missing encoders: the previews work without them.
+  // Check encoder_summary() before starting an output. Without `vertical` the
+  // vertical canvas is composed only while it has a subscriber.
   static std::expected<std::unique_ptr<MediaEngine>, Reason> create(
-      const MediaConfig& config, Clock& clock, PreviewMailbox& preview);
+      const MediaConfig& config, Clock& clock, PreviewMailbox& horizontal,
+      PreviewMailbox* vertical = nullptr);
 
   ~MediaEngine() override;
   MediaEngine(const MediaEngine&) = delete;
@@ -94,6 +110,10 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   MediaTime advance_to(MediaTime now);
 
   // ---- scene state (thread-safe; applies from the next frame / audio chunk) ----
+  // The layers to compose on both canvases (CoreMediaBinder passes the core's
+  // active scene).
+  void set_scene(const Scene& scene);
+  // set_scene() with a layout preset on both canvases.
   void set_layout(Layout layout);
   Layout layout() const;
   void set_mic_settings(MicSettings mic);
@@ -114,9 +134,10 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   void on_audio_block(SessionId session, const AudioBlock& block) override;
 
   // ---- PacketDistributor ----
+  // attach() is the horizontal canvas. Each canvas has its own video encoder,
+  // running only while it has a sink; one audio encoder serves them all.
   void attach(OutputKind output, PacketSink& sink) override;
   void detach(OutputKind output) override;
-  // Only the horizontal canvas is encoded: vertical sinks get nothing yet.
   void subscribe(CanvasId canvas, PacketSink& sink) override;
   void unsubscribe(PacketSink& sink) override;
 
@@ -124,7 +145,9 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   std::expected<std::string, Reason> encoder_summary() const;
 
   // Called (from an engine or encoder thread) when encoding cannot run or
-  // stops: attached outputs receive nothing more until they re-attach.
+  // stops. A video encoder fault names its canvas in the message and silences
+  // the sinks of that canvas only; an audio fault silences all of them. They
+  // receive nothing more until they re-attach.
   void set_fault_handler(std::function<void(const Reason&)> handler);
 
   MediaStats stats() const;

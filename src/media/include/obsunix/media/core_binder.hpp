@@ -7,10 +7,11 @@
 
 namespace obsunix::media {
 
-// Keeps a MediaEngine in step with the core's state: layout, mic gain and mute,
-// and which capture session is current for each slot. Subscribe it to the core
-// (Core::subscribe) and pump the core as usual; it runs on the core thread and
-// only calls the engine's thread-safe setters.
+// Keeps a MediaEngine in step with the core's state: the active scene's layers
+// on both canvases, mic gain and mute, and which capture session is current for
+// each slot. Subscribe it to the core (Core::subscribe) and pump the core as
+// usual; it runs on the core thread and only calls the engine's thread-safe
+// setters.
 //
 // Source rules (docs/contracts.md "Commands and events"): the engine accepts
 // frames of the slot's Active session; during a replacement the old session
