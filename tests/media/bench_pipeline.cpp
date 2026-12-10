@@ -1,7 +1,7 @@
 // Manual benchmark of the whole media path (not a registered test).
 //
 //   synthetic 3840x2160 screen + 1280x720 camera + a tone
-//     -> the real MediaEngine (composition, preview hand-off)
+//     -> the real MediaEngine (composition of one or two canvases, preview hand-off)
 //     -> the real GStreamer encoders (videoconvert + H.264, AAC)
 //     -> a sink that only counts bytes
 //
@@ -15,6 +15,7 @@
 //                       [--camera-format mjpg|yuy2|nv12] [--canvas WxH]
 //                       [--layout overlay|screen|camera] [--screen-fps N]
 //                       [--preview-hz N] [--outputs none|one|both]
+//                       [--vertical off|preview|output] [--vertical-framing preset|fill]
 //                       [--stages-only|--pipeline-only] [--threads]
 //                       [--fresh-screen-copy] [--video-encoder NAME]
 
@@ -69,7 +70,9 @@ struct Options {
   int screen_fps = 30;
   int camera_fps = 30;
   int preview_hz = 60;  // 0: nobody takes the preview (window hidden)
-  std::string outputs = "one";
+  std::string outputs = "one";       // sinks on the horizontal canvas
+  std::string vertical = "off";      // off, preview (mailbox only), output (and a sink)
+  std::string framing = "preset";    // vertical: preset, or fill (screen cropped to the canvas)
   bool stages = true;
   bool pipeline = true;
   bool show_threads = false;
@@ -344,6 +347,27 @@ class CountingSink final : public PacketSink {
   std::atomic<std::uint64_t> video_bytes_{0}, audio_bytes_{0}, video_packets_{0}, audio_packets_{0};
 };
 
+// -------------------------------------------------------------- scenes ----
+
+Layout layout_of(const Options& o) {
+  return o.layout == "screen"   ? Layout::ScreenOnly
+         : o.layout == "camera" ? Layout::CameraOnly
+                                : Layout::ScreenWithCameraOverlay;
+}
+
+// The vertical canvas of `o`. "fill" enlarges the screen until it covers the
+// canvas, cropping its sides: the most expensive framing, since every canvas
+// pixel is then scaled from the screen.
+CanvasScene vertical_scene(const Options& o) {
+  CanvasScene scene = preset_canvas(layout_of(o), CanvasId::Vertical);
+  if (o.framing == "fill") {
+    const float width = static_cast<float>(o.screen.width) / o.screen.height *
+                        static_cast<float>(o.canvas.width) / o.canvas.height;
+    scene.layer(SourceSlot::Screen).rect = {(1.0f - width) / 2, 0.0f, width, 1.0f};
+  }
+  return scene;
+}
+
 // ----------------------------------------------------- stage microbenches ----
 
 struct Timing {
@@ -407,14 +431,25 @@ void run_stages(const Options& o) {
   CameraSource cam(o.camera, o.camera_format);
   VideoFrame camera = cam.frame(0);
   Compositor comp(o.canvas.width, o.canvas.height);
-  row("compose: screen only",
-      time_calls(20, [&] { auto f = comp.compose(Layout::ScreenOnly, &screen, nullptr, MediaTime{}); }));
+  const auto horizontal = [](Layout l) { return preset_canvas(l, CanvasId::Horizontal); };
+  row("compose: screen only", time_calls(20, [&] {
+        auto f = comp.compose(horizontal(Layout::ScreenOnly), &screen, nullptr, MediaTime{});
+      }));
   row("compose: screen + camera overlay", time_calls(20, [&] {
-        auto f = comp.compose(Layout::ScreenWithCameraOverlay, &screen, &camera, MediaTime{});
+        auto f = comp.compose(horizontal(Layout::ScreenWithCameraOverlay), &screen, &camera, MediaTime{});
       }));
   row("compose: camera only", time_calls(20, [&] {
-        auto f = comp.compose(Layout::CameraOnly, nullptr, &camera, MediaTime{});
+        auto f = comp.compose(horizontal(Layout::CameraOnly), nullptr, &camera, MediaTime{});
       }));
+  Compositor tall(o.canvas.height, o.canvas.width);
+  Options vertical = o;
+  vertical.layout = "overlay";
+  for (const char* framing : {"preset", "fill"}) {
+    vertical.framing = framing;
+    const CanvasScene scene = vertical_scene(vertical);
+    row((std::string("compose: vertical overlay, ") + framing).c_str(),
+        time_calls(20, [&] { auto f = tall.compose(scene, &screen, &camera, MediaTime{}); }));
+  }
 
   // Camera frame build (the loop-thread cost).
   row(("camera frame: " + o.camera_format + " -> BGRA").c_str(),
@@ -499,10 +534,10 @@ struct Totals {
 
 void run_pipeline(const Options& o) {
   std::printf("\n== Pipeline: %ux%u screen @%d + %ux%u %s camera @%d + tone -> %ux%u, %s outputs, "
-              "preview %d Hz, %.0f s (+%.0f s warm-up) ==\n",
+              "vertical %s (%s), preview %d Hz, %.0f s (+%.0f s warm-up) ==\n",
               o.screen.width, o.screen.height, o.screen_fps, o.camera.width, o.camera.height,
               o.camera_format.c_str(), o.camera_fps, o.canvas.width, o.canvas.height, o.outputs.c_str(),
-              o.preview_hz, o.seconds, o.warmup);
+              o.vertical.c_str(), o.framing.c_str(), o.preview_hz, o.seconds, o.warmup);
 
   // Source pictures: a few distinct phases, behind a mapping like a DMA-BUF.
   constexpr int kPhases = 4;
@@ -517,12 +552,12 @@ void run_pipeline(const Options& o) {
   const long baseline_kb = rss_kb();
 
   SteadyClock clock;
-  PreviewMailbox preview;
+  PreviewMailbox preview, vertical_preview;
   MediaConfig cfg;
   cfg.width = o.canvas.width;
   cfg.height = o.canvas.height;
   cfg.video_encoder = o.video_encoder;
-  auto made = MediaEngine::create(cfg, clock, preview);
+  auto made = MediaEngine::create(cfg, clock, preview, o.vertical == "off" ? nullptr : &vertical_preview);
   if (!made) {
     std::fprintf(stderr, "engine: %s\n", made.error().message.c_str());
     return;
@@ -530,17 +565,19 @@ void run_pipeline(const Options& o) {
   MediaEngine& engine = **made;
   std::printf("  encoders: %s\n", engine.encoder_summary() ? engine.encoder_summary()->c_str() : "none");
   engine.set_fault_handler([](const Reason& r) { std::fprintf(stderr, "engine fault: %s\n", r.message.c_str()); });
-  engine.set_layout(o.layout == "screen"   ? Layout::ScreenOnly
-                    : o.layout == "camera" ? Layout::CameraOnly
-                                           : Layout::ScreenWithCameraOverlay);
+  Scene scene;
+  apply_preset(scene, layout_of(o));
+  scene.canvas(CanvasId::Vertical) = vertical_scene(o);
+  engine.set_scene(scene);
   constexpr SessionId kScreen{1}, kCam{2}, kMic{3};
   engine.activate_source(SourceSlot::Screen, kScreen);
   engine.activate_source(SourceSlot::Camera, kCam);
   engine.activate_source(SourceSlot::Microphone, kMic);
 
-  CountingSink rec, stream;
+  CountingSink rec, stream, tall;
   if (o.outputs != "none") engine.attach(OutputKind::Recording, rec);
   if (o.outputs == "both") engine.attach(OutputKind::Streaming, stream);
+  if (o.vertical == "output") engine.subscribe(CanvasId::Vertical, tall);
   engine.start();
 
   Totals tot;
@@ -632,6 +669,7 @@ void run_pipeline(const Options& o) {
     while (!stop.load()) {
       std::this_thread::sleep_until(next);
       next += period;
+      vertical_preview.take();
       if (auto f = preview.take()) {
         ++taken;
         if (f->storage.get() != last) ++distinct;
@@ -707,12 +745,19 @@ void run_pipeline(const Options& o) {
   }
 
   const auto d = [](std::uint64_t a, std::uint64_t b) { return a - b; };
-  std::printf("  scene frames: %llu composed pictures %llu of %llu ticks, skipped %llu\n",
-              (unsigned long long)d(st1.frames_composed, st0.frames_composed),
+  std::printf("  composed pictures (both canvases): %llu in %llu ticks, skipped %llu\n",
               (unsigned long long)d(st1.compositions, st0.compositions),
               (unsigned long long)d(st1.frames_composed, st0.frames_composed),
               (unsigned long long)d(st1.frames_skipped, st0.frames_skipped));
-  std::printf("  video packets %llu (expected ~%.0f), audio packets %llu, keyframes %llu\n",
+  for (const CanvasId id : kAllCanvases) {
+    const auto& a = st1.canvases[canvas_index(id)];
+    const auto& b = st0.canvases[canvas_index(id)];
+    std::printf("    %-10s composed %llu, video packets %llu, preview dropped %llu\n",
+                std::string(to_string(id)).c_str(), (unsigned long long)d(a.compositions, b.compositions),
+                (unsigned long long)d(a.video_packets, b.video_packets),
+                (unsigned long long)d(a.preview_frames_dropped, b.preview_frames_dropped));
+  }
+  std::printf("  video packets %llu (expected ~%.0f per encoded canvas), audio packets %llu, keyframes %llu\n",
               (unsigned long long)d(st1.video_packets, st0.video_packets), wall * cfg.fps,
               (unsigned long long)d(st1.audio_packets, st0.audio_packets),
               (unsigned long long)d(st1.keyframes, st0.keyframes));
@@ -729,6 +774,11 @@ void run_pipeline(const Options& o) {
   }
   if (tot.cam_fed) {
     std::printf("  camera build: %.2f ms per frame (wall)\n", tot.cam_build_ms / static_cast<double>(tot.cam_fed));
+  }
+  if (tall.video_packets_) {
+    std::printf("  vertical output: %llu video packets, %.0f kbit/s video (whole run)\n",
+                (unsigned long long)tall.video_packets_.load(),
+                static_cast<double>(tall.video_bytes_.load()) * 8 / (o.warmup + o.seconds) / 1000);
   }
   if (rec.video_packets_ || stream.video_packets_) {
     const double bits = static_cast<double>(rec.video_bytes_.load()) * 8;
@@ -765,6 +815,8 @@ int main(int argc, char** argv) {
     else if (a == "--screen-fps") o.screen_fps = std::atoi(next().c_str());
     else if (a == "--preview-hz") o.preview_hz = std::atoi(next().c_str());
     else if (a == "--outputs") o.outputs = next();
+    else if (a == "--vertical") o.vertical = next();
+    else if (a == "--vertical-framing") o.framing = next();
     else if (a == "--video-encoder") o.video_encoder = next();
     else if (a == "--stages-only") o.pipeline = false;
     else if (a == "--pipeline-only") o.stages = false;

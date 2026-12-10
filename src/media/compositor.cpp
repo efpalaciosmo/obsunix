@@ -11,37 +11,38 @@ namespace {
 
 constexpr std::uint32_t kMaxDimension = 16384;
 
-std::uint32_t even_at_least_two(double v) {
-  auto n = static_cast<std::uint32_t>(std::lround(v));
-  n &= ~1u;
-  return std::max(n, 2u);
-}
-
-// Largest rect with the source's aspect that fits in `bounds`, centered.
-Rect fit_centered(Size src, Size bounds) {
-  const double sx = static_cast<double>(bounds.width) / src.width;
-  const double sy = static_cast<double>(bounds.height) / src.height;
+// Largest rect with the source's aspect that fits in `box`, centered.
+Rect fit_centered(Size src, Rect box) {
+  const double sx = static_cast<double>(box.width) / src.width;
+  const double sy = static_cast<double>(box.height) / src.height;
   const double s = std::min(sx, sy);
-  const auto w = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::lround(src.width * s)), 1, bounds.width);
-  const auto h = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::lround(src.height * s)), 1, bounds.height);
-  return {static_cast<std::int32_t>((bounds.width - w) / 2),
-          static_cast<std::int32_t>((bounds.height - h) / 2), w, h};
+  const auto w = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::lround(src.width * s)), 1, box.width);
+  const auto h = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::lround(src.height * s)), 1, box.height);
+  return {box.x + static_cast<std::int32_t>((box.width - w) / 2),
+          box.y + static_cast<std::int32_t>((box.height - h) / 2), w, h};
 }
 
-Rect overlay_rect(Size canvas, Size cam) {
-  double w = canvas.width * kOverlayWidthFraction;
-  double h = w * cam.height / cam.width;
-  const double max_h = canvas.height * kOverlayMaxHeightFraction;
-  if (h > max_h) {
-    h = max_h;
-    w = h * cam.width / cam.height;
-  }
-  const auto ow = std::min(even_at_least_two(w), canvas.width);
-  const auto oh = std::min(even_at_least_two(h), canvas.height);
-  const auto margin = static_cast<std::int32_t>(std::lround(canvas.width * kOverlayMarginFraction));
-  const std::int32_t x = std::max<std::int32_t>(0, static_cast<std::int32_t>(canvas.width) - static_cast<std::int32_t>(ow) - margin);
-  const std::int32_t y = std::max<std::int32_t>(0, static_cast<std::int32_t>(canvas.height) - static_cast<std::int32_t>(oh) - margin);
-  return {x, y, ow, oh};
+// A layer box in canvas pixels. Both edges are rounded, so boxes that touch in
+// fractions touch in pixels.
+Rect pixel_box(Size canvas, const LayerRect& r) {
+  const auto at = [](float fraction, std::uint32_t size) {
+    return static_cast<std::int32_t>(std::lround(static_cast<double>(fraction) * size));
+  };
+  const std::int32_t left = at(r.x, canvas.width), top = at(r.y, canvas.height);
+  const std::int32_t right = at(r.x + r.width, canvas.width), bottom = at(r.y + r.height, canvas.height);
+  return {left, top, static_cast<std::uint32_t>(std::max(1, right - left)),
+          static_cast<std::uint32_t>(std::max(1, bottom - top))};
+}
+
+// The part of `r` inside the canvas; zero size when it misses it.
+Rect clip_to(Size canvas, Rect r) {
+  const std::int64_t left = std::max<std::int64_t>(r.x, 0);
+  const std::int64_t top = std::max<std::int64_t>(r.y, 0);
+  const std::int64_t right = std::min<std::int64_t>(std::int64_t{r.x} + r.width, canvas.width);
+  const std::int64_t bottom = std::min<std::int64_t>(std::int64_t{r.y} + r.height, canvas.height);
+  if (right <= left || bottom <= top) return {};
+  return {static_cast<std::int32_t>(left), static_cast<std::int32_t>(top),
+          static_cast<std::uint32_t>(right - left), static_cast<std::uint32_t>(bottom - top)};
 }
 
 // ------------------------------------------------------------ scaling ----
@@ -53,14 +54,18 @@ struct Taps {
   int count = 0;
 };
 
-std::vector<Taps> make_taps(std::uint32_t src, std::uint32_t dst) {
-  std::vector<Taps> out(dst);
+// Taps for the `count` destination positions starting at `first` of an axis
+// scaled from `src` to `dst` samples.
+std::vector<Taps> make_taps(std::uint32_t src, std::uint32_t dst, std::uint32_t first,
+                            std::uint32_t count) {
+  std::vector<Taps> out(count);
   const double scale = static_cast<double>(src) / dst;
   const auto clamp_idx = [&](double v) {
     return std::clamp<std::int32_t>(static_cast<std::int32_t>(v), 0, static_cast<std::int32_t>(src) - 1);
   };
-  for (std::uint32_t d = 0; d < dst; ++d) {
-    Taps& t = out[d];
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const std::uint32_t d = first + i;
+    Taps& t = out[i];
     if (scale <= 1.0) {
       // 1:1 or upscale: bilinear between the two nearest source samples.
       const double c = (d + 0.5) * scale - 0.5;
@@ -132,20 +137,23 @@ void blit_taps(const Fetch& fetch, const std::vector<Taps>& xt, const std::vecto
   }
 }
 
+// Scales `src` to `dst` and writes the part of it inside `clip` (canvas pixels,
+// within `dst`).
 template <typename Fetch>
-void blit(const Fetch& fetch, Size src, Rect dst, std::byte* canvas, std::size_t canvas_stride) {
-  const auto xt = make_taps(src.width, dst.width);
-  const auto yt = make_taps(src.height, dst.height);
+void blit(const Fetch& fetch, Size src, Rect dst, Rect clip, std::byte* canvas,
+          std::size_t canvas_stride) {
+  const auto xt = make_taps(src.width, dst.width, static_cast<std::uint32_t>(clip.x - dst.x), clip.width);
+  const auto yt = make_taps(src.height, dst.height, static_cast<std::uint32_t>(clip.y - dst.y), clip.height);
   // Three taps are used only for downscaling, where the count is constant
   // along each axis. Let the compiler unroll this common 4K-to-720p filter.
   if (xt.front().count == 3 && yt.front().count == 3) {
-    blit_taps<true>(fetch, xt, yt, dst, canvas, canvas_stride);
+    blit_taps<true>(fetch, xt, yt, clip, canvas, canvas_stride);
   } else {
-    blit_taps<false>(fetch, xt, yt, dst, canvas, canvas_stride);
+    blit_taps<false>(fetch, xt, yt, clip, canvas, canvas_stride);
   }
 }
 
-void draw(const VideoFrame& f, Rect dst, std::byte* canvas, std::size_t canvas_stride) {
+void draw(const VideoFrame& f, Rect dst, Rect clip, std::byte* canvas, std::size_t canvas_stride) {
   const Size src{f.width, f.height};
   const auto p0 = f.plane_bytes(0);
   const auto s0 = f.planes[0].stride;
@@ -156,10 +164,12 @@ void draw(const VideoFrame& f, Rect dst, std::byte* canvas, std::size_t canvas_s
       const bool bgra = f.format == PixelFormat::Bgra8;
       if (dst.width == src.width && dst.height == src.height && bgra) {
         // 1:1 copy, forcing opaque alpha.
-        for (std::uint32_t y = 0; y < dst.height; ++y) {
-          auto* out = canvas + static_cast<std::size_t>(dst.y + y) * canvas_stride + static_cast<std::size_t>(dst.x) * 4;
-          std::memcpy(out, p0.data() + static_cast<std::size_t>(y) * s0, std::size_t{dst.width} * 4);
-          for (std::uint32_t x = 0; x < dst.width; ++x) out[x * 4 + 3] = std::byte{255};
+        const auto skip_x = static_cast<std::size_t>(clip.x - dst.x) * 4;
+        const auto skip_y = static_cast<std::size_t>(clip.y - dst.y);
+        for (std::uint32_t y = 0; y < clip.height; ++y) {
+          auto* out = canvas + static_cast<std::size_t>(clip.y + y) * canvas_stride + static_cast<std::size_t>(clip.x) * 4;
+          std::memcpy(out, p0.data() + (skip_y + y) * s0 + skip_x, std::size_t{clip.width} * 4);
+          for (std::uint32_t x = 0; x < clip.width; ++x) out[x * 4 + 3] = std::byte{255};
         }
         return;
       }
@@ -169,7 +179,7 @@ void draw(const VideoFrame& f, Rect dst, std::byte* canvas, std::size_t canvas_s
       blit([&](std::int32_t x, std::int32_t y) {
              const std::uint8_t* px = base + static_cast<std::size_t>(y) * s0 + static_cast<std::size_t>(x) * 4;
              return Rgb{px[blue], px[1], px[red]};
-           }, src, dst, canvas, canvas_stride);
+           }, src, dst, clip, canvas, canvas_stride);
       return;
     }
     case PixelFormat::Nv12: {
@@ -179,7 +189,7 @@ void draw(const VideoFrame& f, Rect dst, std::byte* canvas, std::size_t canvas_s
       blit([&](std::int32_t x, std::int32_t y) {
              const std::uint8_t* c = uv + static_cast<std::size_t>(y / 2) * s1 + static_cast<std::size_t>(x / 2) * 2;
              return yuv709(y0[static_cast<std::size_t>(y) * s0 + x], c[0], c[1]);
-           }, src, dst, canvas, canvas_stride);
+           }, src, dst, clip, canvas, canvas_stride);
       return;
     }
     case PixelFormat::I420: {
@@ -191,7 +201,7 @@ void draw(const VideoFrame& f, Rect dst, std::byte* canvas, std::size_t canvas_s
              return yuv709(y0[static_cast<std::size_t>(y) * s0 + x],
                            u[static_cast<std::size_t>(y / 2) * s1 + x / 2],
                            v[static_cast<std::size_t>(y / 2) * s2 + x / 2]);
-           }, src, dst, canvas, canvas_stride);
+           }, src, dst, clip, canvas, canvas_stride);
       return;
     }
   }
@@ -199,30 +209,19 @@ void draw(const VideoFrame& f, Rect dst, std::byte* canvas, std::size_t canvas_s
 
 }  // namespace
 
-std::vector<Placement> plan_layout(Size canvas, Layout layout,
+std::vector<Placement> plan_canvas(Size canvas, const CanvasScene& scene,
                                    std::optional<Size> screen,
                                    std::optional<Size> camera) {
   std::vector<Placement> out;
   if (canvas.width == 0 || canvas.height == 0) return out;
-  auto usable = [](const std::optional<Size>& s) { return s && s->width > 0 && s->height > 0; };
-  const bool has_screen = usable(screen);
-  const bool has_camera = usable(camera);
-
-  switch (layout) {
-    case Layout::ScreenOnly:
-      if (has_screen) out.push_back({SourceSlot::Screen, fit_centered(*screen, canvas)});
-      break;
-    case Layout::CameraOnly:
-      if (has_camera) out.push_back({SourceSlot::Camera, fit_centered(*camera, canvas)});
-      break;
-    case Layout::ScreenWithCameraOverlay:
-      if (has_screen) {
-        out.push_back({SourceSlot::Screen, fit_centered(*screen, canvas)});
-        if (has_camera) out.push_back({SourceSlot::Camera, overlay_rect(canvas, *camera)});
-      } else if (has_camera) {
-        out.push_back({SourceSlot::Camera, fit_centered(*camera, canvas)});
-      }
-      break;
+  for (const Layer& layer : scene.layers) {
+    const auto& source = layer.slot == SourceSlot::Screen ? screen : camera;
+    if (!layer.visible || !source || source->width == 0 || source->height == 0 || !is_valid(layer.rect)) {
+      continue;
+    }
+    const Rect destination = fit_centered(*source, pixel_box(canvas, layer.rect));
+    if (clip_to(canvas, destination).width == 0) continue;
+    out.push_back({layer.slot, destination});
   }
   return out;
 }
@@ -252,20 +251,26 @@ bool is_valid_frame(const VideoFrame& f) noexcept {
 Compositor::Compositor(std::uint32_t width, std::uint32_t height)
     : canvas_{width, height} {}
 
-VideoFrame Compositor::compose(Layout layout, const VideoFrame* screen,
+VideoFrame Compositor::compose(const CanvasScene& scene, const VideoFrame* screen,
+                               const VideoFrame* camera, MediaTime pts) const {
+  auto size = [](const VideoFrame* f) {
+    return f && is_valid_frame(*f) ? std::optional<Size>{Size{f->width, f->height}} : std::nullopt;
+  };
+  return compose(plan_canvas(canvas_, scene, size(screen), size(camera)), screen, camera, pts);
+}
+
+VideoFrame Compositor::compose(const std::vector<Placement>& plan, const VideoFrame* screen,
                                const VideoFrame* camera, MediaTime pts) const {
   const std::size_t stride = std::size_t{canvas_.width} * 4;
   std::vector<std::byte> bytes(stride * canvas_.height);
   // Opaque black background.
   for (std::size_t i = 3; i < bytes.size(); i += 4) bytes[i] = std::byte{255};
 
-  const VideoFrame* s = screen && is_valid_frame(*screen) ? screen : nullptr;
-  const VideoFrame* c = camera && is_valid_frame(*camera) ? camera : nullptr;
-  const auto plan = plan_layout(canvas_, layout,
-                                s ? std::optional<Size>{Size{s->width, s->height}} : std::nullopt,
-                                c ? std::optional<Size>{Size{c->width, c->height}} : std::nullopt);
   for (const Placement& p : plan) {
-    draw(p.slot == SourceSlot::Screen ? *s : *c, p.destination, bytes.data(), stride);
+    const VideoFrame* source = p.slot == SourceSlot::Screen ? screen : camera;
+    const Rect clip = clip_to(canvas_, p.destination);
+    if (!source || !is_valid_frame(*source) || clip.width == 0) continue;
+    draw(*source, p.destination, clip, bytes.data(), stride);
   }
 
   VideoFrame out;

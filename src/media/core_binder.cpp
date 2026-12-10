@@ -3,7 +3,12 @@
 namespace obsunix::media {
 
 void CoreMediaBinder::apply_scene(const SceneState& scene) {
-  engine_.set_layout(scene.layout);
+  // A client-side state without scenes only knows the preset.
+  if (const Scene* active = scene.active_scene()) {
+    engine_.set_scene(*active);
+  } else {
+    engine_.set_layout(scene.layout);
+  }
   engine_.set_mic_settings(scene.mic);
 }
 

@@ -10,7 +10,6 @@
 #include <atomic>
 #include <cstring>
 #include <mutex>
-#include <optional>
 #include <sstream>
 
 namespace obsunix::media {
@@ -139,12 +138,6 @@ struct EncoderPipeline::Impl {
   GstElement* asink = nullptr;
 
   std::atomic<std::uint64_t> video_pushed{0};
-  // Some encoders shift the timestamps of what they emit (x264enc adds 1000 h
-  // so that DTS never goes negative). Frames come out in input order without
-  // B-frames, so the first emitted frame must carry the first input timestamp;
-  // the difference is the shift, and it is removed from every video packet.
-  std::atomic<std::int64_t> first_video_in{-1};   // pts of the first pushed frame
-  std::optional<std::int64_t> video_shift;        // video sample thread only
   std::atomic<bool> faulted{false};
   std::atomic<bool> finished{false};
   std::vector<std::byte> last_config[2];  // by track
@@ -201,18 +194,22 @@ struct EncoderPipeline::Impl {
         p.track = track;
         p.track_id = track == TrackKind::Video ? 1 : 2;
         p.codec = track == TrackKind::Video ? Codec::H264 : Codec::Aac;
-        const GstClockTime pts = GST_BUFFER_PTS_IS_VALID(buf) ? GST_BUFFER_PTS(buf) : GST_BUFFER_DTS(buf);
-        const GstClockTime dts = GST_BUFFER_DTS_IS_VALID(buf) ? GST_BUFFER_DTS(buf) : pts;
-        std::int64_t shift = 0;
+        GstClockTime pts = GST_BUFFER_PTS_IS_VALID(buf) ? GST_BUFFER_PTS(buf) : GST_BUFFER_DTS(buf);
+        GstClockTime dts = GST_BUFFER_DTS_IS_VALID(buf) ? GST_BUFFER_DTS(buf) : pts;
+        // Some encoders shift the timestamps of what they emit (x264enc adds
+        // 1000 h so that DTS never goes negative) and move the segment to
+        // match, so the video running time is the time that was pushed, even if
+        // the leaky input queue dropped the first frames.
         if (track == TrackKind::Video) {
-          if (!video_shift) {
-            const auto in = first_video_in.load(std::memory_order_acquire);
-            video_shift = in >= 0 ? static_cast<std::int64_t>(pts) - in : 0;
+          if (const GstSegment* segment = gst_sample_get_segment(sample);
+              segment && segment->format == GST_FORMAT_TIME) {
+            pts = gst_segment_to_running_time(segment, GST_FORMAT_TIME, pts);
+            dts = gst_segment_to_running_time(segment, GST_FORMAT_TIME, dts);
+            if (!GST_CLOCK_TIME_IS_VALID(dts)) dts = pts;
           }
-          shift = *video_shift;
         }
-        p.pts = origin + to_media(pts) - MediaTime(shift);
-        p.dts = origin + to_media(dts) - MediaTime(shift);
+        p.pts = origin + to_media(pts);
+        p.dts = origin + to_media(dts);
         if (GST_BUFFER_DURATION_IS_VALID(buf)) p.duration = to_media(GST_BUFFER_DURATION(buf));
         p.keyframe = track == TrackKind::Video && !GST_BUFFER_FLAG_IS_SET(buf, GST_BUFFER_FLAG_DELTA_UNIT);
         auto data = std::make_shared<std::vector<std::byte>>(m.size);
@@ -258,32 +255,37 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
     const EncoderConfig& c, const EncoderInfo& info, MediaTime origin, Callbacks callbacks) {
   if (auto g = ensure_gstreamer(); !g) return std::unexpected(g.error());
 
+  if (!c.video && !c.audio) return std::unexpected(Reason{ErrorKind::Internal, "encoder graph with no track"});
   const std::uint64_t frame_bytes = std::uint64_t{c.width} * c.height * 4;
   std::ostringstream d;
-  d << "appsrc name=vsrc format=time is-live=false do-timestamp=false block="
-    << (c.blocking ? "true" : "false") << (c.blocking ? "" : " leaky-type=downstream")
-    << " max-bytes=" << frame_bytes * 4
-    << " caps=video/x-raw,format=BGRA,width=" << c.width << ",height=" << c.height
-    << ",framerate=" << c.fps << "/1";
-  if (info.video_element == "vah264enc") {
-    // VA-API takes NV12, not the I420 used by the software encoders. Keep the
-    // converted picture on the GPU when the matching postprocessor is present.
-    d << (element_exists("vapostproc")
-              ? " ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12"
-              : " ! videoconvert ! video/x-raw,format=NV12");
-  } else {
-    d << " ! videoconvert ! video/x-raw,format=I420";
+  if (c.video) {
+    d << "appsrc name=vsrc format=time is-live=false do-timestamp=false block="
+      << (c.blocking ? "true" : "false") << (c.blocking ? "" : " leaky-type=downstream")
+      << " max-bytes=" << frame_bytes * 4
+      << " caps=video/x-raw,format=BGRA,width=" << c.width << ",height=" << c.height
+      << ",framerate=" << c.fps << "/1";
+    if (info.video_element == "vah264enc") {
+      // VA-API takes NV12, not the I420 used by the software encoders. Keep the
+      // converted picture on the GPU when the matching postprocessor is present.
+      d << (element_exists("vapostproc")
+                ? " ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12"
+                : " ! videoconvert ! video/x-raw,format=NV12");
+    } else {
+      d << " ! videoconvert ! video/x-raw,format=I420";
+    }
+    d << " ! " << video_encoder_description(info.video_element, c)
+      << " ! h264parse ! video/x-h264,stream-format=avc,alignment=au"
+         " ! appsink name=vsink sync=false emit-signals=false ";
   }
-  d << " ! " << video_encoder_description(info.video_element, c)
-    << " ! h264parse ! video/x-h264,stream-format=avc,alignment=au"
-       " ! appsink name=vsink sync=false emit-signals=false "
-    << "appsrc name=asrc format=time is-live=false do-timestamp=false block="
-    << (c.blocking ? "true" : "false") << " max-bytes=4194304 caps=audio/x-raw,format=F32LE,layout=interleaved,rate="
-    << c.sample_rate << ",channels=2"
-    << " ! audioconvert ! audioresample ! "
-    << audio_encoder_description(info.audio_element, c)
-    << " ! aacparse ! audio/mpeg,mpegversion=4,stream-format=raw"
-       " ! appsink name=asink sync=false emit-signals=false";
+  if (c.audio) {
+    d << "appsrc name=asrc format=time is-live=false do-timestamp=false block="
+      << (c.blocking ? "true" : "false") << " max-bytes=4194304 caps=audio/x-raw,format=F32LE,layout=interleaved,rate="
+      << c.sample_rate << ",channels=2"
+      << " ! audioconvert ! audioresample ! "
+      << audio_encoder_description(info.audio_element, c)
+      << " ! aacparse ! audio/mpeg,mpegversion=4,stream-format=raw"
+         " ! appsink name=asink sync=false emit-signals=false";
+  }
 
   GError* err = nullptr;
   GstElement* pipeline = gst_parse_launch(d.str().c_str(), &err);
@@ -300,21 +302,27 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
   impl->callbacks = std::move(callbacks);
   impl->pipeline = pipeline;
   auto find = [&](const char* name) { return gst_bin_get_by_name(GST_BIN(pipeline), name); };
-  impl->vsrc = find("vsrc");
-  impl->asrc = find("asrc");
-  impl->venc = find("venc");
-  impl->vsink = find("vsink");
-  impl->asink = find("asink");
-  if (!impl->vsrc || !impl->asrc || !impl->venc || !impl->vsink || !impl->asink) {
-    return std::unexpected(Reason{ErrorKind::Internal, "encoder graph is missing an element"});
+  if (c.video) {
+    impl->vsrc = find("vsrc");
+    impl->venc = find("venc");
+    impl->vsink = find("vsink");
+    if (!impl->vsrc || !impl->venc || !impl->vsink) {
+      return std::unexpected(Reason{ErrorKind::Internal, "encoder graph is missing an element"});
+    }
+    GstAppSinkCallbacks cbs{};
+    cbs.new_sample = video_sample;
+    gst_app_sink_set_callbacks(GST_APP_SINK(impl->vsink), &cbs, impl.get(), nullptr);
   }
-
-  GstAppSinkCallbacks cbs{};
-  cbs.new_sample = video_sample;
-  gst_app_sink_set_callbacks(GST_APP_SINK(impl->vsink), &cbs, impl.get(), nullptr);
-  GstAppSinkCallbacks acbs{};
-  acbs.new_sample = audio_sample;
-  gst_app_sink_set_callbacks(GST_APP_SINK(impl->asink), &acbs, impl.get(), nullptr);
+  if (c.audio) {
+    impl->asrc = find("asrc");
+    impl->asink = find("asink");
+    if (!impl->asrc || !impl->asink) {
+      return std::unexpected(Reason{ErrorKind::Internal, "encoder graph is missing an element"});
+    }
+    GstAppSinkCallbacks cbs{};
+    cbs.new_sample = audio_sample;
+    gst_app_sink_set_callbacks(GST_APP_SINK(impl->asink), &cbs, impl.get(), nullptr);
+  }
 
   GstBus* bus = gst_element_get_bus(pipeline);
   gst_bus_set_sync_handler(bus, on_bus_message, impl.get(), nullptr);
@@ -328,7 +336,7 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
 
 void EncoderPipeline::push_video(const VideoFrame& frame, MediaTime pts) {
   Impl& i = *impl_;
-  if (i.finished.load() || !frame.storage) return;
+  if (i.finished.load() || !i.vsrc || !frame.storage) return;
   const auto bytes = frame.storage->bytes();
   auto* holder = new std::shared_ptr<const FrameStorage>(frame.storage);
   GstBuffer* buf = gst_buffer_new_wrapped_full(
@@ -338,16 +346,13 @@ void EncoderPipeline::push_video(const VideoFrame& frame, MediaTime pts) {
   GST_BUFFER_PTS(buf) = to_gst(pts);
   GST_BUFFER_DTS(buf) = GST_BUFFER_PTS(buf);
   GST_BUFFER_DURATION(buf) = GST_SECOND / i.config.fps;
-  std::int64_t unset = -1;
-  i.first_video_in.compare_exchange_strong(unset, static_cast<std::int64_t>(GST_BUFFER_PTS(buf)),
-                                           std::memory_order_release);
   i.video_pushed.fetch_add(1, std::memory_order_relaxed);
   gst_app_src_push_buffer(GST_APP_SRC(i.vsrc), buf);
 }
 
 void EncoderPipeline::push_audio(const AudioBlock& chunk, MediaTime pts) {
   Impl& i = *impl_;
-  if (i.finished.load()) return;
+  if (i.finished.load() || !i.asrc) return;
   const auto samples = chunk.interleaved();
   const std::size_t size = samples.size_bytes();
   if (size == 0) return;
@@ -360,7 +365,7 @@ void EncoderPipeline::push_audio(const AudioBlock& chunk, MediaTime pts) {
 }
 
 void EncoderPipeline::request_keyframe() {
-  if (impl_->finished.load()) return;
+  if (impl_->finished.load() || !impl_->venc) return;
   gst_element_send_event(impl_->venc,
                          gst_video_event_new_upstream_force_key_unit(GST_CLOCK_TIME_NONE, TRUE, 0));
 }
@@ -368,8 +373,8 @@ void EncoderPipeline::request_keyframe() {
 bool EncoderPipeline::finish() {
   Impl& i = *impl_;
   if (i.finished.exchange(true)) return true;
-  gst_app_src_end_of_stream(GST_APP_SRC(i.vsrc));
-  gst_app_src_end_of_stream(GST_APP_SRC(i.asrc));
+  if (i.vsrc) gst_app_src_end_of_stream(GST_APP_SRC(i.vsrc));
+  if (i.asrc) gst_app_src_end_of_stream(GST_APP_SRC(i.asrc));
   GstBus* bus = gst_element_get_bus(i.pipeline);
   bool ok = false;
   GstMessage* m = gst_bus_timed_pop_filtered(

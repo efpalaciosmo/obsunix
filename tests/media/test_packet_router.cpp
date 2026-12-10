@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 
 #include "media_test_support.hpp"
@@ -13,11 +14,14 @@ using obsunix::testing::make_encoded_fixture;
 namespace {
 
 struct Hooked {
-  std::atomic<int> demand_true{0}, demand_false{0}, keyframe_requests{0};
+  std::atomic<int> keyframe_requests{0};  // both canvases
+  std::array<std::atomic<int>, 2> keyframes_by_canvas{};
   PacketRouter router;
   explicit Hooked(std::size_t limit = 1 << 20)
-      : router(limit, {[this](bool d) { (d ? demand_true : demand_false)++; },
-                       [this] { ++keyframe_requests; }}) {}
+      : router(limit, {[this](CanvasId canvas) {
+          ++keyframe_requests;
+          ++keyframes_by_canvas[canvas_index(canvas)];
+        }}) {}
 };
 
 // The fixture starts with the two configuration packets, then media.
@@ -32,7 +36,8 @@ OBSUNIX_TEST(router_attach_before_the_stream_delivers_configs_then_the_first_key
   Hooked h;
   CollectingSink sink;
   h.router.attach(OutputKind::Recording, sink);
-  CHECK_EQ(h.demand_true.load(), 1);
+  CHECK(h.router.has_outputs(CanvasId::Horizontal));
+  CHECK(!h.router.has_outputs(CanvasId::Vertical));
 
   const auto fx = make_encoded_fixture(60, 30);
   feed_configs(h.router, fx);
@@ -46,7 +51,7 @@ OBSUNIX_TEST(router_attach_before_the_stream_delivers_configs_then_the_first_key
   CHECK(!got[2].codec_config && got[2].track == TrackKind::Video && got[2].keyframe);
   CHECK(got[2].pts == MediaTime{});
   h.router.shutdown();
-  CHECK_EQ(h.demand_false.load(), 1);
+  CHECK(!h.router.has_outputs());
 }
 
 OBSUNIX_TEST(router_late_attach_gets_headers_at_once_and_media_from_the_next_keyframe) {
@@ -66,7 +71,6 @@ OBSUNIX_TEST(router_late_attach_gets_headers_at_once_and_media_from_the_next_key
   CollectingSink late;
   const int before = h.keyframe_requests.load();
   h.router.attach(OutputKind::Recording, late);
-  CHECK_EQ(h.demand_true.load(), 1);          // not the first output
   CHECK(h.keyframe_requests.load() > before);  // encoder is asked for a keyframe
   CHECK(wait_until([&] { return late.size() >= 2; }));
   {
@@ -166,7 +170,7 @@ OBSUNIX_TEST(router_detach_stops_delivery_and_leaves_the_other_output_attached) 
   CHECK(h.router.drain(std::chrono::seconds(2)));
 
   h.router.detach(OutputKind::Recording);
-  CHECK_EQ(h.demand_false.load(), 0);  // streaming still attached
+  CHECK(h.router.has_outputs(CanvasId::Horizontal));  // streaming still attached
   const auto frozen = rec.size();
   for (; i < fx.size(); ++i) h.router.publish(fx[i]);
   CHECK(h.router.drain(std::chrono::seconds(2)));
@@ -176,9 +180,9 @@ OBSUNIX_TEST(router_detach_stops_delivery_and_leaves_the_other_output_attached) 
   CHECK(!h.router.stats(OutputKind::Recording).attached);
 
   h.router.detach(OutputKind::Streaming);
-  CHECK_EQ(h.demand_false.load(), 1);
+  CHECK(!h.router.has_outputs());
   h.router.detach(OutputKind::Streaming);  // idempotent
-  CHECK_EQ(h.demand_false.load(), 1);
+  CHECK(!h.router.has_outputs());
 }
 
 OBSUNIX_TEST(router_reattaching_a_kind_replaces_its_sink_and_restarts_at_headers) {
@@ -191,12 +195,87 @@ OBSUNIX_TEST(router_reattaching_a_kind_replaces_its_sink_and_restarts_at_headers
   for (; i < 20; ++i) h.router.publish(fx[i]);
   CHECK(h.router.drain(std::chrono::seconds(2)));
   h.router.attach(OutputKind::Recording, b);  // a second recording
-  CHECK_EQ(h.demand_true.load(), 2);          // detach(a) emptied it, attach(b) refilled it
   for (; i < fx.size(); ++i) h.router.publish(fx[i]);
   CHECK(h.router.drain(std::chrono::seconds(2)));
   const auto got = b.packets();
   REQUIRE(got.size() > 3);
   CHECK(got[0].codec_config && got[1].codec_config);
   CHECK(got[2].keyframe);
+  h.router.shutdown();
+}
+
+OBSUNIX_TEST(router_keyframe_requests_and_encoder_resets_stay_on_their_canvas) {
+  Hooked h;
+  CollectingSink wide, tall;
+  h.router.subscribe(CanvasId::Horizontal, wide);
+  h.router.subscribe(CanvasId::Vertical, tall);
+  const auto fx = make_encoded_fixture(120, 30);
+  feed_configs(h.router, fx);
+  h.router.publish_config(fx[0], CanvasId::Vertical);
+  std::size_t i = 2;
+  for (; i < 40; ++i) {
+    h.router.publish(fx[i]);
+    if (fx[i].track == TrackKind::Video) h.router.publish(fx[i], CanvasId::Vertical);
+  }
+  CHECK(h.router.drain(std::chrono::seconds(2)));
+  CHECK_EQ(wide.size(), tall.size());
+
+  // A late vertical sink asks only the vertical encoder for a keyframe.
+  const int wide_requests = h.keyframes_by_canvas[0].load();
+  const int tall_requests = h.keyframes_by_canvas[1].load();
+  CollectingSink late;
+  h.router.subscribe(CanvasId::Vertical, late);
+  CHECK_EQ(h.keyframes_by_canvas[0].load(), wide_requests);
+  CHECK_EQ(h.keyframes_by_canvas[1].load(), tall_requests + 1);
+  h.router.unsubscribe(late);
+
+  // The vertical encoder goes away: its sink gets nothing more, not even audio,
+  // while the horizontal one carries on.
+  h.router.reset_video(CanvasId::Vertical);
+  const auto frozen = tall.size();
+  const auto before = wide.size();
+  for (; i < fx.size(); ++i) h.router.publish(fx[i]);
+  CHECK(h.router.drain(std::chrono::seconds(2)));
+  CHECK_EQ(tall.size(), frozen);
+  CHECK(wide.size() > before);
+  h.router.shutdown();
+}
+
+OBSUNIX_TEST(router_audio_encoded_ahead_of_the_keyframe_follows_it) {
+  Hooked h;
+  CollectingSink sink;
+  h.router.attach(OutputKind::Recording, sink);
+  const auto fx = make_encoded_fixture(60, 30);
+  feed_configs(h.router, fx);
+  // The audio of the first second is out before the video encoder's first frame.
+  const auto in_second_half = [&](const EncodedPacket& p) { return p.pts >= fx.back().pts / 2; };
+  std::size_t audio = 0;
+  for (std::size_t i = 2; i < fx.size(); ++i) {
+    if (fx[i].track == TrackKind::Audio) {
+      h.router.publish(fx[i]);
+      ++audio;
+    }
+  }
+  // The first keyframe the sink sees is the second one: older audio is dropped.
+  std::size_t expected = 0;
+  MediaTime keyframe{};
+  for (std::size_t i = 2; i < fx.size(); ++i) {
+    if (fx[i].track != TrackKind::Video || !fx[i].keyframe || !in_second_half(fx[i])) continue;
+    keyframe = fx[i].pts;
+    h.router.publish(fx[i]);
+    break;
+  }
+  REQUIRE(keyframe > MediaTime{});
+  for (std::size_t i = 2; i < fx.size(); ++i) {
+    if (fx[i].track == TrackKind::Audio && fx[i].pts >= keyframe) ++expected;
+  }
+  CHECK(h.router.drain(std::chrono::seconds(2)));
+  const auto got = sink.packets();
+  REQUIRE(expected > 0 && expected < audio);
+  REQUIRE_EQ(got.size(), expected + 3);  // two configs, the keyframe, then the audio
+  CHECK(got[2].keyframe && got[2].pts == keyframe);
+  for (std::size_t i = 3; i < got.size(); ++i) {
+    CHECK(got[i].track == TrackKind::Audio && got[i].pts >= keyframe);
+  }
   h.router.shutdown();
 }

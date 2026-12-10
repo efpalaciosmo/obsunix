@@ -15,6 +15,7 @@ if have_gstreamer
   media_engine_tests = executable(
     'obsunix-media-engine-tests',
     'test_engine.cpp',
+    'test_canvases.cpp',
     'decode_support.cpp',
     include_directories: include_directories('.'),
     dependencies: [obsunix_media_dep, obsunix_fixtures_dep, obsunix_test_main_dep] + gst_deps,

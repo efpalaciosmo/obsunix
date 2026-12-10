@@ -11,6 +11,8 @@ namespace obsunix::media {
 
 namespace {
 std::size_t payload_size(const EncodedPacket& p) { return p.data ? p.data->size() : 0; }
+// Audio kept for a sink that waits for its keyframe (about 2 s of AAC).
+constexpr std::size_t kMaxEarlyAudio = 96;
 }  // namespace
 
 // One attached output: a bounded queue drained by its own thread.
@@ -23,6 +25,7 @@ struct PacketRouter::Channel {
   bool started = false;            // first video keyframe seen
   bool waiting_for_keyframe = true;
   MediaTime start_pts{};           // timestamp of the starting keyframe
+  std::deque<EncodedPacket> early_audio;  // arrived while waiting for it
 
   // Queue, guarded by qmutex.
   std::mutex qmutex;
@@ -63,11 +66,9 @@ PacketRouter::~PacketRouter() { shutdown(); }
 
 
 void PacketRouter::State::add(const std::shared_ptr<Channel>& ch) {
-  bool first = false;
   bool want_keyframe = false;
   {
     std::lock_guard lock(mutex);
-    first = channels.empty();
     const auto& video = video_config[canvas_index(ch->canvas)];
     if (video && audio_config) {
       std::lock_guard q(ch->qmutex);
@@ -77,31 +78,31 @@ void PacketRouter::State::add(const std::shared_ptr<Channel>& ch) {
       ch->gate_open = true;
       want_keyframe = true;
     }
+    // Started before anyone else can find the channel, so a removal on another
+    // thread (shutdown) always has a thread to join.
+    ch->thread = std::thread([ch, sink = ch->sink] {
+      std::unique_lock queue_lock(ch->qmutex);
+      for (;;) {
+        ch->qcv.wait(queue_lock, [&] { return ch->stop || (ch->gate_open && !ch->queue.empty()); });
+        if (ch->stop) return;
+        EncodedPacket packet = std::move(ch->queue.front());
+        ch->queue.pop_front();
+        ch->queued_bytes -= payload_size(packet);
+        queue_lock.unlock();
+        sink->on_packet(packet);
+        ch->delivered.fetch_add(1, std::memory_order_relaxed);
+        queue_lock.lock();
+      }
+    });
     channels.push_back(ch);
   }
-  ch->thread = std::thread([ch, sink = ch->sink] {
-    std::unique_lock lock(ch->qmutex);
-    for (;;) {
-      ch->qcv.wait(lock, [&] { return ch->stop || (ch->gate_open && !ch->queue.empty()); });
-      if (ch->stop) return;
-      EncodedPacket packet = std::move(ch->queue.front());
-      ch->queue.pop_front();
-      ch->queued_bytes -= payload_size(packet);
-      lock.unlock();
-      sink->on_packet(packet);
-      ch->delivered.fetch_add(1, std::memory_order_relaxed);
-      lock.lock();
-    }
-  });
   ch->qcv.notify_all();
-  if (first && hooks.demand_changed) hooks.demand_changed(true);
-  if (want_keyframe && hooks.keyframe_wanted) hooks.keyframe_wanted();
+  if (want_keyframe && hooks.keyframe_wanted) hooks.keyframe_wanted(ch->canvas);
 }
 
 template <class Match>
 void PacketRouter::State::remove(Match match) {
   std::shared_ptr<Channel> ch;
-  bool last = false;
   {
     std::lock_guard lock(mutex);
     for (auto it = channels.begin(); it != channels.end(); ++it) {
@@ -111,7 +112,6 @@ void PacketRouter::State::remove(Match match) {
       break;
     }
     if (!ch) return;
-    last = channels.empty();
   }
   {
     std::lock_guard q(ch->qmutex);
@@ -125,7 +125,6 @@ void PacketRouter::State::remove(Match match) {
       ch->thread.join();
     }
   }
-  if (last && hooks.demand_changed) hooks.demand_changed(false);
 }
 
 void PacketRouter::attach(OutputKind output, PacketSink& sink) {
@@ -185,9 +184,26 @@ bool PacketRouter::has_outputs() const {
   return !state_->channels.empty();
 }
 
-void PacketRouter::reset_stream() {
+bool PacketRouter::has_outputs(CanvasId canvas) const {
   std::lock_guard lock(state_->mutex);
-  for (auto& config : state_->video_config) config.reset();
+  for (const auto& ch : state_->channels) {
+    if (ch->canvas == canvas) return true;
+  }
+  return false;
+}
+
+void PacketRouter::reset_video(CanvasId canvas) {
+  std::lock_guard lock(state_->mutex);
+  state_->video_config[canvas_index(canvas)].reset();
+  for (auto& ch : state_->channels) {
+    if (ch->canvas != canvas) continue;
+    ch->waiting_for_keyframe = true;  // otherwise it would go on receiving audio alone
+    ch->started = false;
+  }
+}
+
+void PacketRouter::reset_audio() {
+  std::lock_guard lock(state_->mutex);
   state_->audio_config.reset();
 }
 
@@ -213,18 +229,26 @@ void PacketRouter::publish_config(const EncodedPacket& config, CanvasId canvas) 
 }
 
 void PacketRouter::publish(const EncodedPacket& packet, CanvasId canvas) {
-  bool want_keyframe = false;
+  std::array<bool, 2> want_keyframe{};  // by canvas
   {
     std::lock_guard lock(state_->mutex);
     for (auto& ch : state_->channels) {
       if (packet.track == TrackKind::Video && ch->canvas != canvas) continue;
 
+      bool starting = false;
       if (ch->waiting_for_keyframe) {
         if (packet.track == TrackKind::Video && packet.keyframe && !packet.codec_config) {
           ch->waiting_for_keyframe = false;
           ch->started = true;
           ch->start_pts = packet.pts;
+          starting = true;
         } else {
+          // The audio encoder runs on its own: sound that belongs after the
+          // keyframe can be out before it.
+          if (packet.track == TrackKind::Audio) {
+            ch->early_audio.push_back(packet);
+            if (ch->early_audio.size() > kMaxEarlyAudio) ch->early_audio.pop_front();
+          }
           continue;
         }
       } else if (packet.track == TrackKind::Audio && packet.pts < ch->start_pts) {
@@ -234,6 +258,14 @@ void PacketRouter::publish(const EncodedPacket& packet, CanvasId canvas) {
       std::lock_guard q(ch->qmutex);
       ch->queue.push_back(packet);
       ch->queued_bytes += payload_size(packet);
+      if (starting) {
+        for (auto& early : ch->early_audio) {
+          if (early.pts < ch->start_pts) continue;
+          ch->queued_bytes += payload_size(early);
+          ch->queue.push_back(std::move(early));
+        }
+        ch->early_audio.clear();
+      }
 
       if (ch->queued_bytes > state_->queue_limit) {
         // The sink fell behind: drop everything staged and restart at a keyframe.
@@ -250,13 +282,15 @@ void PacketRouter::publish(const EncodedPacket& packet, CanvasId canvas) {
         ch->resyncs.fetch_add(1, std::memory_order_relaxed);
         ch->waiting_for_keyframe = true;
         ch->started = false;
-        want_keyframe = true;
+        want_keyframe[canvas_index(ch->canvas)] = true;
       } else if (ch->gate_open) {
         ch->qcv.notify_all();
       }
     }
   }
-  if (want_keyframe && state_->hooks.keyframe_wanted) state_->hooks.keyframe_wanted();
+  for (const CanvasId id : kAllCanvases) {
+    if (want_keyframe[canvas_index(id)] && state_->hooks.keyframe_wanted) state_->hooks.keyframe_wanted(id);
+  }
 }
 
 OutputStats PacketRouter::stats(OutputKind output) const {
