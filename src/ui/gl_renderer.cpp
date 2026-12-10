@@ -3,6 +3,7 @@
 #include <GLES2/gl2.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <map>
 #include <string>
@@ -121,10 +122,14 @@ struct GlRenderer::Impl {
   Gl gl;
   const Font* font = nullptr;
   Program rect, text, image;
-  GLuint atlas = 0, preview = 0;
+  struct Picture {
+    GLuint texture = 0;
+    int w = 0, h = 0;
+  };
+  GLuint atlas = 0;
+  std::array<Picture, 2> pictures;  // horizontal, vertical
   int pen_x = 1, pen_y = 1, row_h = 0;
   std::map<std::uint64_t, AtlasEntry> glyphs;
-  int preview_w = 0, preview_h = 0;
   std::vector<std::uint8_t> scratch;
 
   GLuint compile(GLenum type, const char* source, std::string* error) {
@@ -266,29 +271,29 @@ struct GlRenderer::Impl {
     }
   }
 
-  void upload_preview(const VideoFrame* frame) {
+  void upload_preview(Picture& picture, const VideoFrame* frame) {
     if (!frame || !frame_to_rgba(*frame, scratch)) {
-      preview_w = preview_h = 0;
+      picture.w = picture.h = 0;
       return;
     }
-    gl.BindTexture(GL_TEXTURE_2D, preview);
+    gl.BindTexture(GL_TEXTURE_2D, picture.texture);
     gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     const int w = static_cast<int>(frame->width), h = static_cast<int>(frame->height);
-    if (w != preview_w || h != preview_h) {
+    if (w != picture.w || h != picture.h) {
       gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, scratch.data());
-      preview_w = w;
-      preview_h = h;
+      picture.w = w;
+      picture.h = h;
     } else {
       gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, scratch.data());
     }
   }
 
-  void draw_preview(Rect box, float vw, float vh) {
-    if (preview_w == 0 || preview_h == 0) return;
-    const Rect dst = letterbox(box, static_cast<float>(preview_w), static_cast<float>(preview_h));
+  void draw_preview(const Picture& picture, Rect box, float vw, float vh) {
+    if (picture.w == 0 || picture.h == 0) return;
+    const Rect dst = letterbox(box, static_cast<float>(picture.w), static_cast<float>(picture.h));
     use(image, vw, vh);
     gl.ActiveTexture(GL_TEXTURE0);
-    gl.BindTexture(GL_TEXTURE_2D, preview);
+    gl.BindTexture(GL_TEXTURE_2D, picture.texture);
     gl.Uniform1i(image.tex, 0);
     quad(image, dst.x, dst.y, dst.right(), dst.bottom(), 0, 0, 1, 1);
   }
@@ -299,7 +304,9 @@ GlRenderer::GlRenderer() : impl_(std::make_unique<Impl>()) {}
 GlRenderer::~GlRenderer() {
   auto& g = impl_->gl;
   if (impl_->atlas) g.DeleteTextures(1, &impl_->atlas);
-  if (impl_->preview) g.DeleteTextures(1, &impl_->preview);
+  for (const auto& picture : impl_->pictures) {
+    if (picture.texture) g.DeleteTextures(1, &picture.texture);
+  }
   for (const auto* p : {&impl_->rect, &impl_->text, &impl_->image}) {
     if (p->id) g.DeleteProgram(p->id);
   }
@@ -320,12 +327,13 @@ std::unique_ptr<GlRenderer> GlRenderer::create(const Font& font, GlLoader loader
   }
   i.atlas = i.make_texture(GL_ALPHA, kAtlas, kAtlas, nullptr);
   i.reset_atlas();
-  i.preview = i.make_texture(GL_RGBA, 1, 1, nullptr);
+  for (auto& picture : i.pictures) picture.texture = i.make_texture(GL_RGBA, 1, 1, nullptr);
   return r;
 }
 
 void GlRenderer::render(const DrawList& ops, int buffer_w, int buffer_h, float scale,
-                        const VideoFrame* preview, bool new_preview) {
+                        const VideoFrame* preview, bool new_preview, const VideoFrame* vertical,
+                        bool new_vertical) {
   auto& i = *impl_;
   auto& g = i.gl;
   const float vw = static_cast<float>(buffer_w), vh = static_cast<float>(buffer_h);
@@ -334,7 +342,8 @@ void GlRenderer::render(const DrawList& ops, int buffer_w, int buffer_h, float s
   g.Clear(GL_COLOR_BUFFER_BIT);
   g.Enable(GL_BLEND);
   g.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  if (new_preview) i.upload_preview(preview);
+  if (new_preview) i.upload_preview(i.pictures[0], preview);
+  if (new_vertical) i.upload_preview(i.pictures[1], vertical);
 
   const auto sc = [scale](Rect r) { return Rect{r.x * scale, r.y * scale, r.w * scale, r.h * scale}; };
   for (const auto& op : ops) {
@@ -345,7 +354,7 @@ void GlRenderer::render(const DrawList& ops, int buffer_w, int buffer_h, float s
     } else if (const auto* t = std::get_if<Text>(&op)) {
       i.draw_text(*t, scale, vw, vh);
     } else if (const auto* p = std::get_if<PreviewSurface>(&op)) {
-      i.draw_preview(sc(p->box), vw, vh);
+      i.draw_preview(i.pictures[p->source == 0 ? 0 : 1], sc(p->box), vw, vh);
     }
   }
 }

@@ -107,6 +107,17 @@ OBSUNIX_TEST(the_preview_is_letterboxed_into_its_box) {
   CHECK(same_rgb(img.pixel(190, 50), rgb(0x000000)));
 }
 
+OBSUNIX_TEST(the_vertical_surface_takes_the_vertical_picture) {
+  DrawList ops;
+  ops.push_back(PreviewSurface{{0, 0, 40, 40}, 0});
+  ops.push_back(PreviewSurface{{50, 0, 40, 40}, 1});
+  const auto green = make_test_video_frame(8, 8, PixelFormat::Bgra8, 0xFF00FF00, std::chrono::nanoseconds(0));
+  const auto red = make_test_video_frame(8, 8, PixelFormat::Bgra8, 0xFFFF0000, std::chrono::nanoseconds(0));
+  const auto img = render(ops, {100, 40}, 1.0f, nullptr, &green, &red);
+  CHECK(same_rgb(img.pixel(20, 20), rgb(0x00FF00)));
+  CHECK(same_rgb(img.pixel(70, 20), rgb(0xFF0000)));
+}
+
 OBSUNIX_TEST(png_files_have_a_valid_header_and_size) {
   Image img;
   img.width = 3;

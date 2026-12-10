@@ -240,7 +240,7 @@ Rect letterbox(Rect box, float src_w, float src_h) {
 }
 
 Image render(const DrawList& ops, Size logical, float scale, const Font* font,
-             const VideoFrame* preview) {
+             const VideoFrame* preview, const VideoFrame* vertical) {
   Image img;
   img.width = std::max(1, static_cast<int>(std::lround(logical.w * scale)));
   img.height = std::max(1, static_cast<int>(std::lround(logical.h * scale)));
@@ -255,7 +255,7 @@ Image render(const DrawList& ops, Size logical, float scale, const Font* font,
     } else if (const auto* t = std::get_if<Text>(&op)) {
       if (font) draw_text(cv, *font, *t, scale);
     } else if (const auto* p = std::get_if<PreviewSurface>(&op)) {
-      draw_preview(cv, scaled(p->box, scale), preview);
+      draw_preview(cv, scaled(p->box, scale), p->source == 0 ? preview : vertical);
     }
   }
   return img;

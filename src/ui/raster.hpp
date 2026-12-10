@@ -26,10 +26,11 @@ struct Image {
 };
 
 // Renders at `scale` device pixels per logical pixel. `font` may be null, in
-// which case text is skipped. `preview` is letterboxed into PreviewSurface
-// boxes; unsupported pixel formats draw as flat gray.
+// which case text is skipped. `preview` (horizontal canvas) and `vertical` are
+// letterboxed into the PreviewSurface boxes that name them; unsupported pixel
+// formats draw as flat gray.
 Image render(const DrawList& ops, Size logical, float scale, const Font* font,
-             const VideoFrame* preview);
+             const VideoFrame* preview, const VideoFrame* vertical = nullptr);
 
 // Writes an uncompressed PNG. Returns false on I/O failure.
 bool write_png(const std::string& path, const Image& image);
