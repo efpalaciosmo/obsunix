@@ -19,7 +19,8 @@
 #include <functional>
 #include <mutex>
 #include <optional>
-#include <set>
+#include <map>
+#include <vector>
 #include <string>
 #include <utility>
 
@@ -62,7 +63,8 @@ class GuardedStreaming final : public StreamingAdapter, private StreamEvents {
   void start(const StreamRequest& request, StreamEvents& events) override;
   void stop(SessionId session) override;
 
-  void fault(const Reason& reason);
+  // Fails the sessions of `canvas`, or every session without one.
+  void fault(const Reason& reason, std::optional<CanvasId> canvas = std::nullopt);
 
  private:
   void live(SessionId session) override;
@@ -74,7 +76,7 @@ class GuardedStreaming final : public StreamingAdapter, private StreamEvents {
   EncoderCheck check_;
   std::mutex mu_;
   StreamEvents* events_ = nullptr;
-  std::set<SessionId> active_;  // one per streaming destination
+  std::map<SessionId, CanvasId> active_;  // one per streaming destination
 };
 
 }  // namespace obsunix::app

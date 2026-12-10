@@ -18,13 +18,13 @@ struct Rig {
   HeadlessClient client{core};
 
   const RecordingState& rec() const { return client.state().recording; }
-  const StreamState& stream() const { return client.state().stream; }
+  const DestinationState& stream() const { return client.state().destinations.at(0); }
 
   Rig() {
     fakes.screen.mode = FakeCapture::Mode::Succeed;
     client.issue(SelectSource{SourceSlot::Screen, std::nullopt});
     client.issue(SetRecordingLocation{"/videos"});
-    client.issue(SetDestination{"rtmps://live.example/app", kKey});
+    client.issue(AddDestination{"main", "rtmps://live.example/app", kKey});
   }
 
   void start_recording_and_confirm() {
@@ -33,7 +33,7 @@ struct Rig {
     client.pump();
   }
   void go_live() {
-    client.issue(StartStreaming{});
+    client.issue(StartBroadcast{});
     fakes.streaming.live(fakes.streaming.last_session());
     client.pump();
   }
@@ -169,7 +169,7 @@ OBSUNIX_TEST(recording_location_and_double_start_are_rejected_while_active) {
 
 OBSUNIX_TEST(streaming_lifecycle_connecting_live_stopping_idle) {
   Rig rig;
-  rig.client.issue(StartStreaming{});
+  rig.client.issue(StartBroadcast{});
   CHECK_EQ(rig.stream().phase, StreamPhase::Connecting);
   const auto session = rig.fakes.streaming.last_session();
 
@@ -177,7 +177,7 @@ OBSUNIX_TEST(streaming_lifecycle_connecting_live_stopping_idle) {
   rig.client.pump();
   CHECK_EQ(rig.stream().phase, StreamPhase::Live);
 
-  rig.client.issue(StopStreaming{});
+  rig.client.issue(StopBroadcast{});
   CHECK_EQ(rig.stream().phase, StreamPhase::Stopping);
   rig.fakes.streaming.stopped(session);
   rig.client.pump();
@@ -187,7 +187,7 @@ OBSUNIX_TEST(streaming_lifecycle_connecting_live_stopping_idle) {
 
 OBSUNIX_TEST(stream_key_reaches_the_adapter_but_never_observable_state) {
   Rig rig;
-  rig.client.issue(StartStreaming{});
+  rig.client.issue(StartBroadcast{});
   REQUIRE_EQ(rig.fakes.streaming.starts.size(), 1u);
   CHECK_EQ(rig.fakes.streaming.starts[0].key, kKey);
   CHECK_EQ(rig.fakes.streaming.starts[0].endpoint, "rtmps://live.example/app");
@@ -202,7 +202,7 @@ OBSUNIX_TEST(stream_key_reaches_the_adapter_but_never_observable_state) {
 
 OBSUNIX_TEST(stream_failure_message_is_redacted) {
   Rig rig;
-  rig.client.issue(StartStreaming{});
+  rig.client.issue(StartBroadcast{});
   rig.fakes.streaming.fail(rig.fakes.streaming.last_session(),
                            {ErrorKind::OutputFailed, std::string("Rejected publish to /app/") + kKey});
   rig.client.pump();
@@ -219,25 +219,29 @@ OBSUNIX_TEST(stream_validation_rejects_bad_destinations_before_contacting_the_ba
   HeadlessClient client(core);
   client.issue(SelectSource{SourceSlot::Screen, std::nullopt});
 
-  CHECK(client.rejection(client.issue(StartStreaming{})).has_value());  // nothing configured
-  client.issue(SetDestination{"http://live.example/app", "k"});
-  CHECK(client.rejection(client.issue(StartStreaming{})).has_value());  // wrong scheme
-  client.issue(SetDestination{"rtmp://", "k"});
-  CHECK(client.rejection(client.issue(StartStreaming{})).has_value());  // no host
-  client.issue(SetDestination{"rtmp://live.example/app", ""});
-  CHECK(client.rejection(client.issue(StartStreaming{})).has_value());  // no key
+  CHECK(client.rejection(client.issue(StartBroadcast{})).has_value());  // nothing configured
+  client.issue(AddDestination{"main", "http://live.example/app", "k"});
+  const auto id = client.state().destinations.at(0).id;
+  const auto configure = [&](const char* endpoint, const char* key) {
+    client.issue(UpdateDestination{id, "main", endpoint, std::string(key)});
+  };
+  CHECK(client.rejection(client.issue(StartBroadcast{})).has_value());  // wrong scheme
+  configure("rtmp://", "k");
+  CHECK(client.rejection(client.issue(StartBroadcast{})).has_value());  // no host
+  configure("rtmp://live.example/app", "");
+  CHECK(client.rejection(client.issue(StartBroadcast{})).has_value());  // no key
   CHECK(fakes.streaming.starts.empty());
 
-  client.issue(SetDestination{"RTMP://live.example/app", "k"});  // scheme is case-insensitive
-  CHECK(!client.rejection(client.issue(StartStreaming{})).has_value());
+  configure("RTMP://live.example/app", "k");  // scheme is case-insensitive
+  CHECK(!client.rejection(client.issue(StartBroadcast{})).has_value());
   CHECK_EQ(fakes.streaming.starts.size(), 1u);
 }
 
 OBSUNIX_TEST(stop_while_connecting_is_supported) {
   Rig rig;
-  rig.client.issue(StartStreaming{});
+  rig.client.issue(StartBroadcast{});
   const auto session = rig.fakes.streaming.last_session();
-  rig.client.issue(StopStreaming{});
+  rig.client.issue(StopBroadcast{});
   CHECK_EQ(rig.stream().phase, StreamPhase::Stopping);
   CHECK_EQ(rig.fakes.streaming.stops.size(), 1u);
 
@@ -252,13 +256,14 @@ OBSUNIX_TEST(stop_while_connecting_is_supported) {
 
 OBSUNIX_TEST(manual_retry_after_failure_uses_a_new_session) {
   Rig rig;
-  rig.client.issue(StartStreaming{});
+  rig.client.issue(StartBroadcast{});
   const auto first = rig.fakes.streaming.last_session();
   rig.fakes.streaming.fail(first, {ErrorKind::OutputFailed, "Connection refused"});
   rig.client.pump();
   REQUIRE_EQ(rig.stream().phase, StreamPhase::Failed);
 
-  rig.client.issue(StartStreaming{});
+  rig.client.issue(SetDestinationEnabled{rig.stream().id, false});
+  rig.client.issue(SetDestinationEnabled{rig.stream().id, true});
   const auto second = rig.fakes.streaming.last_session();
   CHECK(second != first);
   CHECK_EQ(rig.stream().phase, StreamPhase::Connecting);
@@ -302,7 +307,7 @@ OBSUNIX_TEST(each_stop_command_reaches_only_its_own_adapter) {
   rig.start_recording_and_confirm();
   rig.go_live();
 
-  rig.client.issue(StopStreaming{});
+  rig.client.issue(StopBroadcast{});
   CHECK_EQ(rig.fakes.streaming.stops.size(), 1u);
   CHECK(rig.fakes.recording.stops.empty());
   CHECK_EQ(rig.rec().phase, RecordingPhase::Recording);

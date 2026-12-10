@@ -45,11 +45,6 @@ bool recording_busy(RecordingPhase p) {
          p == RecordingPhase::Finalizing;
 }
 
-bool stream_busy(StreamPhase p) {
-  return p == StreamPhase::Connecting || p == StreamPhase::Live ||
-         p == StreamPhase::Stopping || p == StreamPhase::Reconnecting;
-}
-
 bool has_rtmp_scheme(const std::string& endpoint) {
   auto starts_with = [&](std::string_view prefix) {
     return endpoint.size() > prefix.size() &&
@@ -140,8 +135,8 @@ struct Core::Impl {
 
   Snapshot state;
   std::uint64_t last_session = 0;
-  std::string stream_key;  // secret: never copied into state, updates, or messages
-  std::map<std::uint64_t, std::string> destination_keys;  // secrets, by DestinationId
+  // Secrets by DestinationId: never copied into state, updates, or messages.
+  std::map<std::uint64_t, std::string> destination_keys;
   std::uint64_t last_scene = 0;
   std::uint64_t last_destination = 0;
   bool pumping = false;
@@ -192,15 +187,9 @@ struct Core::Impl {
     state.recording = next;
     emit(RecordingChanged{next}, cause);
   }
-  void commit(const StreamState& next, std::optional<CommandId> cause) {
-    if (state.stream == next) return;
-    state.stream = next;
-    emit(StreamChanged{next}, cause);
-  }
 
   // Removes every stored stream key from a message.
   std::string scrub(std::string message) const {
-    message = redact(std::move(message), stream_key);
     for (const auto& [id, key] : destination_keys) message = redact(std::move(message), key);
     return message;
   }
@@ -338,7 +327,7 @@ struct Core::Impl {
 
   std::optional<const char*> output_blocker() const {
     if (!scene_visibility(state).any()) {
-      return "Select an available video source for the current layout first";
+      return "Select an available video source for the current scene first";
     }
     return std::nullopt;
   }
@@ -551,18 +540,6 @@ struct Core::Impl {
     commit(next, id);
   }
 
-  void execute(CommandId id, const SetDestination& c) {
-    if (stream_busy(state.stream.phase)) {
-      return reject(id, "The destination cannot change during a stream");
-    }
-    stream_key = c.key;
-    auto next = state.stream;
-    next.destination.endpoint = c.endpoint;
-    next.destination.key_set = !c.key.empty();
-    next.destination.masked_key = c.key.empty() ? "" : kKeyMask;
-    commit(next, id);
-  }
-
   void execute(CommandId id, const StartRecording&) {
     auto next = state.recording;
     if (recording_busy(next.phase)) return reject(id, "A recording is already in progress");
@@ -587,34 +564,6 @@ struct Core::Impl {
     next.since = clock.now();
     commit(next, id);
     adapters.recording.stop(next.session);
-  }
-
-  void execute(CommandId id, const StartStreaming&) {
-    auto next = state.stream;
-    if (stream_busy(next.phase)) return reject(id, "A stream is already in progress");
-    if (!has_rtmp_scheme(next.destination.endpoint)) {
-      return reject(id, "Enter an rtmp:// or rtmps:// endpoint");
-    }
-    if (stream_key.empty()) return reject(id, "Enter the stream key");
-    if (auto blocker = output_blocker()) return reject(id, *blocker);
-    next.phase = StreamPhase::Connecting;
-    next.session = new_session();
-    next.reason.reset();
-    next.since = clock.now();
-    commit(next, id);
-    adapters.streaming.start(StreamRequest{next.session, next.destination.endpoint, stream_key},
-                             stream_sink);
-  }
-
-  void execute(CommandId id, const StopStreaming&) {
-    auto next = state.stream;
-    if (!stream_busy(next.phase) || next.phase == StreamPhase::Stopping) {
-      return reject(id, "No stream is in progress");
-    }
-    next.phase = StreamPhase::Stopping;
-    next.since = clock.now();
-    commit(next, id);
-    adapters.streaming.stop(next.session);
   }
 
   // ---- capture events ----------------------------------------------------
@@ -727,74 +676,43 @@ struct Core::Impl {
   // ---- stream events -----------------------------------------------------
 
   void on(const StreamLive& e) {
-    if (DestinationState* d = destination_of_session(e.session)) {
-      if (d->phase != StreamPhase::Connecting && d->phase != StreamPhase::Reconnecting) return;
-      d->phase = StreamPhase::Live;
-      d->reason.reset();
-      d->since = clock.now();
-      return emit_destinations(std::nullopt);
-    }
-    auto next = state.stream;
-    if (e.session != next.session || (next.phase != StreamPhase::Connecting &&
-                                      next.phase != StreamPhase::Reconnecting)) {
+    DestinationState* d = destination_of_session(e.session);
+    if (!d || (d->phase != StreamPhase::Connecting && d->phase != StreamPhase::Reconnecting)) {
       return;
     }
-    next.reason.reset();
-    next.phase = StreamPhase::Live;
-    next.since = clock.now();
-    commit(next, std::nullopt);
+    d->phase = StreamPhase::Live;
+    d->reason.reset();
+    d->since = clock.now();
+    emit_destinations(std::nullopt);
   }
 
   void on(const StreamReconnecting& e) {
+    DestinationState* d = destination_of_session(e.session);
+    if (!d || (d->phase != StreamPhase::Live && d->phase != StreamPhase::Reconnecting)) return;
     const Reason reason{e.reason.kind, scrub(e.reason.message)};
-    if (DestinationState* d = destination_of_session(e.session)) {
-      if (d->phase != StreamPhase::Live && d->phase != StreamPhase::Reconnecting) return;
-      if (d->phase == StreamPhase::Reconnecting && d->reason == reason) return;
-      if (d->phase == StreamPhase::Live) d->since = clock.now();
-      d->phase = StreamPhase::Reconnecting;
-      d->reason = reason;
-      return emit_destinations(std::nullopt);
-    }
-    auto next = state.stream;
-    if (e.session != next.session ||
-        (next.phase != StreamPhase::Live && next.phase != StreamPhase::Reconnecting)) {
-      return;
-    }
-    if (next.phase == StreamPhase::Live) next.since = clock.now();
-    next.phase = StreamPhase::Reconnecting;
-    next.reason = reason;
-    commit(next, std::nullopt);
+    if (d->phase == StreamPhase::Reconnecting && d->reason == reason) return;
+    if (d->phase == StreamPhase::Live) d->since = clock.now();
+    d->phase = StreamPhase::Reconnecting;
+    d->reason = reason;
+    emit_destinations(std::nullopt);
   }
 
   void on(const StreamStopped& e) {
-    if (DestinationState* d = destination_of_session(e.session)) {
-      if (d->phase != StreamPhase::Stopping) return;
-      d->phase = StreamPhase::Idle;
-      d->since = clock.now();
-      if (state.broadcasting && d->enabled) return start_destination(d->id, std::nullopt);
-      return emit_destinations(std::nullopt);
-    }
-    auto next = state.stream;
-    if (e.session != next.session || next.phase != StreamPhase::Stopping) return;
-    next.phase = StreamPhase::Idle;
-    next.since = clock.now();
-    commit(next, std::nullopt);
+    DestinationState* d = destination_of_session(e.session);
+    if (!d || d->phase != StreamPhase::Stopping) return;
+    d->phase = StreamPhase::Idle;
+    d->since = clock.now();
+    if (state.broadcasting && d->enabled) return start_destination(d->id, std::nullopt);
+    emit_destinations(std::nullopt);
   }
 
   void on(const StreamFailed& e) {
-    if (DestinationState* d = destination_of_session(e.session)) {
-      if (!d->busy()) return;
-      d->phase = StreamPhase::Failed;
-      d->reason = Reason{e.reason.kind, scrub(e.reason.message)};
-      d->since = clock.now();
-      return emit_destinations(std::nullopt);
-    }
-    auto next = state.stream;
-    if (e.session != next.session || !stream_busy(next.phase)) return;
-    next.phase = StreamPhase::Failed;
-    next.reason = Reason{e.reason.kind, scrub(e.reason.message)};
-    next.since = clock.now();
-    commit(next, std::nullopt);
+    DestinationState* d = destination_of_session(e.session);
+    if (!d || !d->busy()) return;
+    d->phase = StreamPhase::Failed;
+    d->reason = Reason{e.reason.kind, scrub(e.reason.message)};
+    d->since = clock.now();
+    emit_destinations(std::nullopt);
   }
 
   // ---- dispatch ----------------------------------------------------------

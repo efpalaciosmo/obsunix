@@ -34,8 +34,8 @@ core.subscribe(binder);
 (*engine)->start();
 // capture adapters:   deliver to the engine as their VideoSink / AudioSink
 // output adapters:    construct with the engine as their PacketDistributor
-// before StartRecording/StartStreaming: check (*engine)->encoder_summary()
-(*engine)->set_fault_handler([&](const Reason& r) { /* encoder missing or died */ });
+// before StartRecording/StartBroadcast: check (*engine)->encoder_summary()
+(*engine)->set_fault_handler([&](const Reason& r, std::optional<CanvasId> canvas) { /* encoder missing or died */ });
 ```
 
 ## Behavior

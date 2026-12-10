@@ -330,6 +330,7 @@ int run_studio_window(std::ostream& err) {
   ui::StudioConfig config;
   config.hooks.open_folder = open_folder;
   config.mic_level = [&app] { return app->mic_level(); };
+  config.vertical_preview = &app->vertical_preview();
   const auto exit = ui::run_studio(app->core(), app->clock(), app->preview(), config);
   if (!exit.ok) {
     err << "obsunix: " << exit.error << '\n';

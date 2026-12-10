@@ -49,7 +49,7 @@ OBSUNIX_TEST(engine_a_missing_encoder_is_reported_and_the_preview_still_works) {
 
   std::atomic<int> faults{0};
   Reason reason;
-  rig.engine->set_fault_handler([&](const Reason& r) { reason = r; ++faults; });
+  rig.engine->set_fault_handler([&](const Reason& r, auto) { reason = r; ++faults; });
   CollectingSink sink;
   rig.engine->attach(OutputKind::Recording, sink);
   rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(640, 360, kRed));

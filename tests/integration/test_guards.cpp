@@ -36,7 +36,7 @@ struct GuardRig {
     fakes.recording.auto_start = true;
     client.issue(SelectSource{SourceSlot::Screen, std::nullopt});
     client.issue(SetRecordingLocation{"/tmp/obsunix-guard-test"});
-    client.issue(SetDestination{"rtmp://localhost/live", "super-secret-key"});
+    client.issue(AddDestination{"main", "rtmp://localhost/live", "super-secret-key"});
   }
   ~GuardRig() { core.shutdown(); }
 };
@@ -53,8 +53,8 @@ OBSUNIX_TEST(guard_start_fails_at_once_when_the_encoder_is_missing) {
   CHECK_EQ(rec.reason->message, std::string("no AAC encoder is installed"));
   CHECK_EQ(rig.fakes.recording.starts.size(), 0u);  // the output never opened a file
 
-  rig.client.issue(StartStreaming{});
-  CHECK_EQ(rig.client.state().stream.phase, StreamPhase::Failed);
+  rig.client.issue(StartBroadcast{});
+  CHECK_EQ(rig.client.state().destinations.at(0).phase, StreamPhase::Failed);
   CHECK_EQ(rig.fakes.streaming.starts.size(), 0u);
 }
 
@@ -84,7 +84,7 @@ OBSUNIX_TEST(guard_encoder_fault_fails_only_the_outputs_that_are_active) {
   CHECK_EQ(rec.phase, RecordingPhase::Failed);
   REQUIRE(rec.reason.has_value());
   CHECK_EQ(rec.reason->message, fault.message);
-  CHECK_EQ(rig.client.state().stream.phase, StreamPhase::Idle);
+  CHECK_EQ(rig.client.state().destinations.at(0).phase, StreamPhase::Idle);
   // The recording adapter was told to stop so it can close its file.
   CHECK_EQ(rig.fakes.recording.stops.size(), 1u);
   CHECK_EQ(rig.fakes.recording.stops[0], rig.fakes.recording.last_session());
@@ -100,21 +100,21 @@ OBSUNIX_TEST(guard_encoder_fault_fails_only_the_outputs_that_are_active) {
 OBSUNIX_TEST(guard_fault_fails_recording_and_stream_independently_of_each_other) {
   GuardRig rig;
   rig.client.issue(StartRecording{});
-  rig.client.issue(StartStreaming{});
+  rig.client.issue(StartBroadcast{});
   rig.fakes.streaming.live(rig.fakes.streaming.last_session());
   rig.client.pump();
-  CHECK_EQ(rig.client.state().stream.phase, StreamPhase::Live);
+  CHECK_EQ(rig.client.state().destinations.at(0).phase, StreamPhase::Live);
 
   rig.recording.fault({ErrorKind::OutputFailed, "disk full"});  // only the recording fails
   rig.client.pump();
   CHECK_EQ(rig.client.state().recording.phase, RecordingPhase::Failed);
-  CHECK_EQ(rig.client.state().stream.phase, StreamPhase::Live);
+  CHECK_EQ(rig.client.state().destinations.at(0).phase, StreamPhase::Live);
 
   rig.streaming.fault({ErrorKind::OutputFailed, "the encoder stopped"});
   rig.client.pump();
-  CHECK_EQ(rig.client.state().stream.phase, StreamPhase::Failed);
+  CHECK_EQ(rig.client.state().destinations.at(0).phase, StreamPhase::Failed);
   // The stream key never appears in the failure.
-  CHECK(rig.client.state().stream.reason->message.find("super-secret-key") == std::string::npos);
+  CHECK(rig.client.state().destinations.at(0).reason->message.find("super-secret-key") == std::string::npos);
 }
 
 OBSUNIX_TEST(guard_encoder_fault_reaches_every_stream_destination) {
@@ -122,12 +122,23 @@ OBSUNIX_TEST(guard_encoder_fault_reaches_every_stream_destination) {
   rig.client.issue(AddDestination{"a", "rtmp://localhost/live", "key-a", CanvasId::Horizontal});
   rig.client.issue(AddDestination{"b", "rtmp://localhost/live", "key-b", CanvasId::Vertical});
   rig.client.issue(StartBroadcast{});
-  REQUIRE_EQ(rig.fakes.streaming.starts.size(), 2u);
+  REQUIRE_EQ(rig.fakes.streaming.starts.size(), 3u);  // the rig's own plus these two
 
   rig.streaming.fault({ErrorKind::OutputFailed, "the encoder stopped"});
   rig.client.pump();
   for (const auto& d : rig.client.state().destinations) CHECK_EQ(d.phase, StreamPhase::Failed);
-  CHECK_EQ(rig.fakes.streaming.stops.size(), 2u);
+  CHECK_EQ(rig.fakes.streaming.stops.size(), 3u);
+}
+
+OBSUNIX_TEST(guard_a_vertical_encoder_fault_leaves_the_horizontal_streams) {
+  GuardRig rig;
+  rig.client.issue(AddDestination{"tall", "rtmp://localhost/live", "key-b", CanvasId::Vertical});
+  rig.client.issue(StartBroadcast{});
+  rig.streaming.fault({ErrorKind::OutputFailed, "the encoder stopped"}, CanvasId::Vertical);
+  rig.client.pump();
+  CHECK_EQ(rig.client.state().destinations.at(0).phase, StreamPhase::Connecting);
+  CHECK_EQ(rig.client.state().destinations.at(1).phase, StreamPhase::Failed);
+  CHECK_EQ(rig.fakes.streaming.stops.size(), 1u);
 }
 
 OBSUNIX_TEST(guard_a_fault_with_nothing_active_does_nothing) {
@@ -136,6 +147,6 @@ OBSUNIX_TEST(guard_a_fault_with_nothing_active_does_nothing) {
   rig.streaming.fault({ErrorKind::OutputFailed, "x"});
   rig.client.pump();
   CHECK_EQ(rig.client.state().recording.phase, RecordingPhase::Idle);
-  CHECK_EQ(rig.client.state().stream.phase, StreamPhase::Idle);
+  CHECK_EQ(rig.client.state().destinations.at(0).phase, StreamPhase::Idle);
   CHECK_EQ(rig.fakes.recording.stops.size(), 0u);
 }

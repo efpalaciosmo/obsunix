@@ -62,16 +62,9 @@ struct SetMicMuted { bool muted = false; };
 // Rejected while a recording is starting, running, or finalizing.
 struct SetRecordingLocation { std::filesystem::path location; };
 
-// Rejected while a stream is connecting, live, or stopping. The key is masked
-// in state and redacted from messages.
-struct SetDestination {
-  std::string endpoint;
-  std::string key;
-};
-
-// Streaming destinations. Names and keys follow SetDestination's rules: the key
-// is masked in state and redacted from messages. Update and Remove are rejected
-// while that destination is busy; the others are not affected.
+// Streaming destinations. The key is masked in state and redacted from
+// messages. Update and Remove are rejected while that destination is busy; the
+// others are not affected.
 struct AddDestination {
   std::string name;
   std::string endpoint;
@@ -97,18 +90,15 @@ struct SetDestinationEnabled { DestinationId destination; bool enabled = true; }
 struct StartBroadcast {};
 struct StopBroadcast {};
 
-// Output starts require an available video source for the current layout. A
-// recording also needs a save location; a stream needs an rtmp:// or rtmps://
-// endpoint and a key.
+// Output starts require an available video source on their canvas of the active
+// scene. A recording also needs a save location; a destination needs an rtmp://
+// or rtmps:// endpoint and a key.
 struct StartRecording {};
 struct StopRecording {};
-struct StartStreaming {};
-struct StopStreaming {};
 
 using Command = std::variant<ListSources, SelectSource, RemoveSource, SetLayout,
                              SetMicGain, SetMicMuted, SetRecordingLocation,
-                             SetDestination, StartRecording, StopRecording,
-                             StartStreaming, StopStreaming, CreateScene,
+                             StartRecording, StopRecording, CreateScene,
                              DuplicateScene, RenameScene, RemoveScene, SelectScene,
                              SetLayer, SetLayerOnTop, AddDestination,
                              UpdateDestination, RemoveDestination,

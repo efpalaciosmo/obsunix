@@ -98,16 +98,6 @@ struct DestinationView {
   bool operator==(const DestinationView&) const = default;
 };
 
-struct StreamState {
-  StreamPhase phase = StreamPhase::Idle;
-  SessionId session;
-  DestinationView destination;
-  std::optional<Reason> reason;  // set in Failed
-  MediaTime since{};
-
-  bool operator==(const StreamState&) const = default;
-};
-
 // -------------------------------------------------------- destinations ----
 
 struct DestinationState {
@@ -138,7 +128,6 @@ struct Snapshot {
   SceneState scene;
   std::array<SourceState, 3> sources;
   RecordingState recording;
-  StreamState stream;  // single destination; superseded by `destinations`
   std::vector<DestinationState> destinations;
   // Between StartBroadcast and StopBroadcast, whatever each destination does.
   bool broadcasting = false;
@@ -183,7 +172,6 @@ SceneVisibility scene_visibility(const Snapshot& snapshot,
 struct SourceChanged { SourceState state; bool operator==(const SourceChanged&) const = default; };
 struct SceneChanged { SceneState state; bool operator==(const SceneChanged&) const = default; };
 struct RecordingChanged { RecordingState state; bool operator==(const RecordingChanged&) const = default; };
-struct StreamChanged { StreamState state; bool operator==(const StreamChanged&) const = default; };
 
 // The whole destination list, in user order.
 struct DestinationsChanged {
@@ -203,7 +191,7 @@ struct SourcesListed {
 struct CommandRejected { Reason reason; bool operator==(const CommandRejected&) const = default; };
 
 using Event = std::variant<SourceChanged, SceneChanged, RecordingChanged,
-                           StreamChanged, SourcesListed, CommandRejected,
+                           SourcesListed, CommandRejected,
                            DestinationsChanged>;
 
 // One ordered notification. Source and output events carry the full new state

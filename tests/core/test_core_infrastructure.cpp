@@ -151,8 +151,8 @@ OBSUNIX_TEST(redact_replaces_every_occurrence_and_ignores_an_empty_secret) {
 }
 
 OBSUNIX_TEST(command_names_carry_no_arguments) {
-  CHECK_EQ(command_name(SetDestination{"rtmp://h/a", "hunter2"}), "SetDestination");
-  CHECK_EQ(command_name(StartStreaming{}), "StartStreaming");
+  CHECK_EQ(command_name(AddDestination{"n", "rtmp://h/a", "hunter2"}), "AddDestination");
+  CHECK_EQ(command_name(StartBroadcast{}), "StartBroadcast");
   CHECK_EQ(command_name(SelectSource{SourceSlot::Camera, "cam0"}), "SelectSource");
 }
 

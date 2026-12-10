@@ -15,6 +15,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -145,10 +146,11 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   std::expected<std::string, Reason> encoder_summary() const;
 
   // Called (from an engine or encoder thread) when encoding cannot run or
-  // stops. A video encoder fault names its canvas in the message and silences
-  // the sinks of that canvas only; an audio fault silences all of them. They
-  // receive nothing more until they re-attach.
-  void set_fault_handler(std::function<void(const Reason&)> handler);
+  // stops. A video encoder fault carries its canvas and silences the sinks of
+  // that canvas only; without a canvas (audio, or no encoder at all) every sink
+  // is silenced. They receive nothing more until they re-attach.
+  using FaultHandler = std::function<void(const Reason&, std::optional<CanvasId>)>;
+  void set_fault_handler(FaultHandler handler);
 
   MediaStats stats() const;
   const MediaConfig& config() const noexcept;

@@ -60,18 +60,22 @@ void GuardedStreaming::start(const StreamRequest& request, StreamEvents& events)
   {
     std::lock_guard lock(mu_);
     events_ = &events;
-    active_.insert(request.session);
+    active_[request.session] = request.canvas;
   }
   inner_.start(request, *this);
 }
 
 void GuardedStreaming::stop(SessionId session) { inner_.stop(session); }
 
-void GuardedStreaming::fault(const Reason& reason) {
-  std::set<SessionId> sessions;
+void GuardedStreaming::fault(const Reason& reason, std::optional<CanvasId> canvas) {
+  std::vector<SessionId> sessions;
   {
     std::lock_guard lock(mu_);
-    sessions = std::exchange(active_, {});
+    std::erase_if(active_, [&](const auto& entry) {
+      if (canvas && entry.second != *canvas) return false;
+      sessions.push_back(entry.first);
+      return true;
+    });
     for (const auto session : sessions) events_->failed(session, reason);
   }
   for (const auto session : sessions) inner_.stop(session);

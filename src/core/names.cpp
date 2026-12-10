@@ -60,11 +60,8 @@ std::string_view command_name(const Command& command) noexcept {
     std::string_view operator()(const SetMicGain&) const { return "SetMicGain"; }
     std::string_view operator()(const SetMicMuted&) const { return "SetMicMuted"; }
     std::string_view operator()(const SetRecordingLocation&) const { return "SetRecordingLocation"; }
-    std::string_view operator()(const SetDestination&) const { return "SetDestination"; }
     std::string_view operator()(const StartRecording&) const { return "StartRecording"; }
     std::string_view operator()(const StopRecording&) const { return "StopRecording"; }
-    std::string_view operator()(const StartStreaming&) const { return "StartStreaming"; }
-    std::string_view operator()(const StopStreaming&) const { return "StopStreaming"; }
     std::string_view operator()(const CreateScene&) const { return "CreateScene"; }
     std::string_view operator()(const DuplicateScene&) const { return "DuplicateScene"; }
     std::string_view operator()(const RenameScene&) const { return "RenameScene"; }

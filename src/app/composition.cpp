@@ -23,6 +23,7 @@ struct Composition::Impl {
   SteadyClock own_clock;
   Clock* clock = nullptr;
   PreviewMailbox preview;
+  PreviewMailbox vertical_preview;
   std::vector<std::string> notes;  // describe(): lines fixed at construction
 
 #ifdef OBSUNIX_APP_HAVE_MEDIA
@@ -56,10 +57,11 @@ struct Composition::Impl {
 #endif
   }
 
-  void on_fault(const Reason& reason) {
-    // Each output fails locally; the adapters were told to stop.
-    if (guarded_recording) guarded_recording->fault(reason);
-    if (guarded_streaming) guarded_streaming->fault(reason);
+  void on_fault(const Reason& reason, std::optional<CanvasId> canvas) {
+    // Each output fails locally; the adapters were told to stop. The recording
+    // uses the horizontal canvas.
+    if (guarded_recording && canvas != CanvasId::Vertical) guarded_recording->fault(reason);
+    if (guarded_streaming) guarded_streaming->fault(reason, canvas);
     std::function<void(const Reason&)> observer;
     {
       std::lock_guard lock(fault_mu);
@@ -84,7 +86,8 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
   PacketDistributor* distributor = nullptr;
 #ifdef OBSUNIX_APP_HAVE_MEDIA
   if (o.desktop_backends && o.media) {
-    auto engine = media::MediaEngine::create(o.media_config, *m.clock, m.preview);
+    auto engine = media::MediaEngine::create(o.media_config, *m.clock, m.preview,
+                                             &m.vertical_preview);
     if (engine) {
       m.engine = std::move(*engine);
       video_sink = m.engine.get();
@@ -187,7 +190,8 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
     // The binder activates sources in the engine; the feed replays after it.
     m.binder = std::make_unique<media::CoreMediaBinder>(*m.engine);
     m.binder_subscription = m.core->subscribe(*m.binder);
-    m.engine->set_fault_handler([impl = &m](const Reason& r) { impl->on_fault(r); });
+    m.engine->set_fault_handler(
+        [impl = &m](const Reason& r, std::optional<CanvasId> c) { impl->on_fault(r, c); });
     m.engine->start();
   }
 #endif
@@ -256,6 +260,7 @@ Composition::~Composition() {
 Core& Composition::core() { return *impl_->core; }
 Clock& Composition::clock() { return *impl_->clock; }
 PreviewMailbox& Composition::preview() { return impl_->preview; }
+PreviewMailbox& Composition::vertical_preview() { return impl_->vertical_preview; }
 media::MediaEngine* Composition::engine() { return impl_->engine_ptr(); }
 
 void Composition::set_fault_observer(std::function<void(const Reason&)> observer) {

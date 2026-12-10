@@ -8,11 +8,9 @@ bool Snapshot::outputs_idle() const noexcept {
   const bool recording_idle = recording.phase == RecordingPhase::Idle ||
                               recording.phase == RecordingPhase::Saved ||
                               recording.phase == RecordingPhase::Failed;
-  const bool stream_idle = stream.phase == StreamPhase::Idle ||
-                           stream.phase == StreamPhase::Failed;
   bool destinations_idle = true;
   for (const auto& d : destinations) destinations_idle = destinations_idle && !d.busy();
-  return recording_idle && stream_idle && destinations_idle;
+  return recording_idle && destinations_idle;
 }
 
 SceneVisibility scene_visibility(const Snapshot& snapshot, CanvasId canvas) noexcept {
@@ -43,8 +41,6 @@ void apply_update(Snapshot& snapshot, const Update& update) {
           snapshot.scene = event.state;
         } else if constexpr (std::is_same_v<T, RecordingChanged>) {
           snapshot.recording = event.state;
-        } else if constexpr (std::is_same_v<T, StreamChanged>) {
-          snapshot.stream = event.state;
         } else if constexpr (std::is_same_v<T, DestinationsChanged>) {
           snapshot.destinations = event.destinations;
           snapshot.broadcasting = event.broadcasting;

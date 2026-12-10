@@ -83,7 +83,8 @@ class Composition {
 
   Core& core();
   Clock& clock();
-  PreviewMailbox& preview();
+  PreviewMailbox& preview();  // horizontal canvas
+  PreviewMailbox& vertical_preview();
 
   // The microphone's input level in 0..1 for the studio's meter, or empty when
   // no microphone is open (or the adapter has no level). Cheap; call it from

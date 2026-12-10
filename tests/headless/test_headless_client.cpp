@@ -49,7 +49,7 @@ OBSUNIX_TEST(subscribe_receives_a_consistent_initial_snapshot) {
     CHECK_EQ(client.initial().source(slot).slot, slot);
   }
   CHECK_EQ(client.initial().recording.phase, RecordingPhase::Idle);
-  CHECK_EQ(client.initial().stream.phase, StreamPhase::Idle);
+  CHECK(client.initial().destinations.empty());
   CHECK(client.initial().outputs_idle());
   CHECK(client.updates().empty());
 }

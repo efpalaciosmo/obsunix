@@ -50,9 +50,9 @@ CompositionOptions output_options() {
 }
 
 void start_stream(App& app, const RtmpTestServer& server) {
-  app.client->issue(SetDestination{
-      "rtmp://127.0.0.1:" + std::to_string(server.port()) + "/live", "synthetic-fixture"});
-  app.client->issue(StartStreaming{});
+  app.client->issue(AddDestination{
+      "main", "rtmp://127.0.0.1:" + std::to_string(server.port()) + "/live", "synthetic-fixture"});
+  app.client->issue(StartBroadcast{});
 }
 
 bool pump_until(App& app, auto condition) {
@@ -84,8 +84,8 @@ OBSUNIX_TEST(recording_stays_playable_after_the_live_connection_drops) {
   app.client->issue(StartRecording{});
   REQUIRE(pump_until(app, [&] { return app.state().recording.phase == RecordingPhase::Recording; }));
   start_stream(app, server);
-  REQUIRE(pump_until(app, [&] { return app.state().stream.phase == StreamPhase::Live; }));
-  REQUIRE(pump_until(app, [&] { return app.state().stream.phase == StreamPhase::Reconnecting; }));
+  REQUIRE(pump_until(app, [&] { return app.state().destinations.at(0).phase == StreamPhase::Live; }));
+  REQUIRE(pump_until(app, [&] { return app.state().destinations.at(0).phase == StreamPhase::Reconnecting; }));
   REQUIRE(server.snapshot().media_messages >= 45);
   CHECK_EQ(app.state().recording.phase, RecordingPhase::Recording);
 
@@ -116,14 +116,14 @@ OBSUNIX_TEST(streaming_keeps_sending_after_an_invalid_recording_location_fails) 
   REQUIRE(app.composition->engine()->encoder_summary().has_value());
   app.open_screen().send_color(0x3060C0);
   start_stream(app, server);
-  REQUIRE(pump_until(app, [&] { return app.state().stream.phase == StreamPhase::Live; }));
+  REQUIRE(pump_until(app, [&] { return app.state().destinations.at(0).phase == StreamPhase::Live; }));
 
   app.client->issue(SetRecordingLocation{regular_file / "cannot-create"});
   app.client->issue(StartRecording{});
   REQUIRE(pump_until(app, [&] { return app.state().recording.phase == RecordingPhase::Failed; }));
   const auto before = server.snapshot().media_messages;
   REQUIRE(pump_until(app, [&] { return server.snapshot().media_messages >= before + 20; }));
-  CHECK_EQ(app.state().stream.phase, StreamPhase::Live);
-  app.client->issue(StopStreaming{});
-  REQUIRE(pump_until(app, [&] { return app.state().stream.phase == StreamPhase::Idle; }));
+  CHECK_EQ(app.state().destinations.at(0).phase, StreamPhase::Live);
+  app.client->issue(StopBroadcast{});
+  REQUIRE(pump_until(app, [&] { return app.state().destinations.at(0).phase == StreamPhase::Idle; }));
 }

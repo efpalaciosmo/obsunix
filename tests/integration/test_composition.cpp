@@ -42,10 +42,10 @@ OBSUNIX_TEST(composition_names_the_missing_packet_for_each_unintegrated_part) {
   CHECK_EQ(app.state().recording.phase, RecordingPhase::Failed);
   CHECK(app.state().recording.reason->message.find("P4") != std::string::npos);
 
-  app.client->issue(SetDestination{"rtmp://localhost/live", "key"});
-  app.client->issue(StartStreaming{});
-  CHECK_EQ(app.state().stream.phase, StreamPhase::Failed);
-  CHECK(app.state().stream.reason->message.find("P5") != std::string::npos);
+  app.client->issue(AddDestination{"main", "rtmp://localhost/live", "key"});
+  app.client->issue(StartBroadcast{});
+  CHECK_EQ(app.state().destinations.at(0).phase, StreamPhase::Failed);
+  CHECK(app.state().destinations.at(0).reason->message.find("P5") != std::string::npos);
 
   const auto lines = app.composition->describe();
   bool says_p4 = false, says_p5 = false, says_microphone = false;

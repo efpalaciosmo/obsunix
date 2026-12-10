@@ -118,15 +118,15 @@ struct MediaEngine::Impl {
   bool stop_flag = false;
 
   std::mutex fault_mutex;
-  std::function<void(const Reason&)> fault_handler;
+  MediaEngine::FaultHandler fault_handler;
 
-  void report_fault(const Reason& reason) {
-    std::function<void(const Reason&)> h;
+  void report_fault(const Reason& reason, std::optional<CanvasId> canvas = std::nullopt) {
+    MediaEngine::FaultHandler h;
     {
       std::lock_guard lock(fault_mutex);
       h = fault_handler;
     }
-    if (h) h(reason);
+    if (h) h(reason, canvas);
   }
 
   // ---- encoder lifecycle (tick thread only) ----
@@ -141,12 +141,13 @@ struct MediaEngine::Impl {
     return true;
   }
 
-  bool launch(EncoderSlot& slot, const EncoderConfig& config, EncoderPipeline::Callbacks callbacks) {
+  bool launch(EncoderSlot& slot, const EncoderConfig& config, EncoderPipeline::Callbacks callbacks,
+              std::optional<CanvasId> canvas = std::nullopt) {
     slot.fault.store(false);
     auto made = EncoderPipeline::create(config, *encoders, origin, std::move(callbacks));
     if (!made) {
       slot.broken = true;
-      report_fault(made.error());
+      report_fault(made.error(), canvas);
       return false;
     }
     slot.pipeline = std::move(*made);
@@ -209,10 +210,10 @@ struct MediaEngine::Impl {
     cbs.fault = [this, &c](Reason r) {
       c.video.fault.store(true);
       r.message += " (" + std::string(to_string(c.id)) + " canvas)";
-      report_fault(r);
+      report_fault(r, c.id);
     };
     c.keyframe_wanted.store(false);  // the first frame is a keyframe
-    if (launch(c.video, ec, std::move(cbs))) {
+    if (launch(c.video, ec, std::move(cbs), c.id)) {
       c.encoder_starts.fetch_add(1, std::memory_order_relaxed);
       c.encoder_running.store(true);
     }
@@ -536,7 +537,7 @@ std::expected<std::string, Reason> MediaEngine::encoder_summary() const {
          (impl_->encoders->hardware ? " (hardware)" : " (software)");
 }
 
-void MediaEngine::set_fault_handler(std::function<void(const Reason&)> handler) {
+void MediaEngine::set_fault_handler(FaultHandler handler) {
   std::lock_guard lock(impl_->fault_mutex);
   impl_->fault_handler = std::move(handler);
 }

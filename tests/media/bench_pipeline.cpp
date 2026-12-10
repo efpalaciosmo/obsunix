@@ -564,7 +564,7 @@ void run_pipeline(const Options& o) {
   }
   MediaEngine& engine = **made;
   std::printf("  encoders: %s\n", engine.encoder_summary() ? engine.encoder_summary()->c_str() : "none");
-  engine.set_fault_handler([](const Reason& r) { std::fprintf(stderr, "engine fault: %s\n", r.message.c_str()); });
+  engine.set_fault_handler([](const Reason& r, auto) { std::fprintf(stderr, "engine fault: %s\n", r.message.c_str()); });
   Scene scene;
   apply_preset(scene, layout_of(o));
   scene.canvas(CanvasId::Vertical) = vertical_scene(o);

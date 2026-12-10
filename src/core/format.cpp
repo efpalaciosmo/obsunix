@@ -77,13 +77,6 @@ void put(std::ostream& os, const RecordingState& s) {
   put(os, s.reason);
 }
 
-void put(std::ostream& os, const StreamState& s) {
-  os << "stream phase=" << name(s.phase) << " session=" << s.session.value
-     << " endpoint=\"" << s.destination.endpoint << "\" key="
-     << (s.destination.key_set ? s.destination.masked_key : "unset");
-  put(os, s.reason);
-}
-
 void put(std::ostream& os, const std::vector<DestinationState>& list, bool broadcasting) {
   os << "destinations broadcasting=" << (broadcasting ? "yes" : "no") << " count=" << list.size();
   for (const auto& d : list) {
@@ -131,8 +124,6 @@ std::string to_text(const Snapshot& snapshot) {
     os << '\n';
   }
   put(os, snapshot.recording);
-  os << '\n';
-  put(os, snapshot.stream);
   os << '\n';
   put(os, snapshot.destinations, snapshot.broadcasting);
   os << '\n';

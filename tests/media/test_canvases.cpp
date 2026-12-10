@@ -344,7 +344,7 @@ OBSUNIX_TEST(canvases_without_encoders_report_the_fault_once) {
   cfg.audio_encoder = "no-such-aac-encoder";
   Rig rig(cfg);
   std::atomic<int> faults{0};
-  rig.engine->set_fault_handler([&](const Reason&) { ++faults; });
+  rig.engine->set_fault_handler([&](const Reason&, auto) { ++faults; });
   CollectingSink wide, tall;
   rig.engine->subscribe(CanvasId::Horizontal, wide);
   rig.engine->subscribe(CanvasId::Vertical, tall);
