@@ -61,33 +61,37 @@ struct Taps {
 };
 
 // Taps for the `count` destination positions starting at `first` of an axis
-// scaled from `src` to `dst` samples.
+// scaled from `src` to `dst` samples. Integer arithmetic, so that the GPU
+// compositor can pick exactly the same samples.
 std::vector<Taps> make_taps(std::uint32_t src, std::uint32_t dst, std::uint32_t first,
                             std::uint32_t count) {
   std::vector<Taps> out(count);
-  const double scale = static_cast<double>(src) / dst;
-  const auto clamp_idx = [&](double v) {
-    return std::clamp<std::int32_t>(static_cast<std::int32_t>(v), 0, static_cast<std::int32_t>(src) - 1);
+  const auto s = static_cast<std::int64_t>(src), n_dst = static_cast<std::int64_t>(dst);
+  const auto clamp_idx = [&](std::int64_t v) {
+    return static_cast<std::int32_t>(std::clamp<std::int64_t>(v, 0, s - 1));
   };
   for (std::uint32_t i = 0; i < count; ++i) {
-    const std::uint32_t d = first + i;
+    const std::int64_t d = std::int64_t{first} + i;
     Taps& t = out[i];
-    if (scale <= 1.0) {
-      // 1:1 or upscale: bilinear between the two nearest source samples.
-      const double c = (d + 0.5) * scale - 0.5;
-      const double base = std::floor(c);
-      const auto frac = static_cast<std::int32_t>(std::lround((c - base) * 256.0));
+    if (src <= dst) {
+      // 1:1 or upscale: bilinear between the two samples nearest to
+      // (d + 0.5) * src / dst - 0.5.
+      const std::int64_t numerator = (2 * d + 1) * s - n_dst, denominator = 2 * n_dst;
+      std::int64_t base = numerator / denominator;
+      if (base * denominator > numerator) --base;
+      const auto frac = static_cast<std::int32_t>(
+          ((numerator - base * denominator) * 512 + denominator) / (2 * denominator));
       t.index[0] = clamp_idx(base);
       t.weight[0] = 256 - frac;
       t.index[1] = clamp_idx(base + 1);
       t.weight[1] = frac;
       t.count = frac == 0 ? 1 : 2;
-      if (frac == 0) t.weight[0] = 256;
     } else {
-      // Downscale: a few evenly spaced samples inside the covered span.
-      const int n = std::min(3, static_cast<int>(std::ceil(scale)));
+      // Downscale: a few evenly spaced samples inside the covered span, at
+      // (d + (k + 0.5) / n) * src / dst.
+      const int n = static_cast<int>(std::min<std::int64_t>(3, (s + n_dst - 1) / n_dst));
       for (int k = 0; k < n; ++k) {
-        t.index[k] = clamp_idx(std::floor((d + (k + 0.5) / n) * scale));
+        t.index[k] = clamp_idx((2 * n * d + 2 * k + 1) * s / (2 * n * n_dst));
         t.weight[k] = 256 / n;
       }
       t.weight[0] += 256 - (256 / n) * n;
@@ -347,7 +351,7 @@ void place_overlay(std::vector<Placement>& plan, Size canvas, const LayerRect& r
 
 bool is_valid_frame(const VideoFrame& f) noexcept {
   if (!f.storage || f.width == 0 || f.height == 0 || f.width > kMaxDimension || f.height > kMaxDimension) return false;
-  const std::size_t total = f.storage->bytes().size();
+  const std::size_t total = f.storage->size();
   const std::size_t cw = (std::size_t{f.width} + 1) / 2, ch = (std::size_t{f.height} + 1) / 2;
   auto fits = [&](std::size_t plane, std::size_t row_bytes, std::size_t rows) {
     const auto& p = f.planes[plane];
@@ -392,7 +396,10 @@ VideoFrame Compositor::compose(const std::vector<Placement>& plan, const VideoFr
     }
     const VideoFrame* source = p.slot == SourceSlot::Screen ? screen : camera;
     const Rect clip = clip_to(canvas_, p.destination);
-    if (!source || !is_valid_frame(*source) || clip.width == 0) continue;
+    // Storage whose memory cannot be mapped has a size but no bytes.
+    if (!source || !is_valid_frame(*source) || clip.width == 0 || source->storage->bytes().empty()) {
+      continue;
+    }
     draw(*source, p.destination, clip, bytes.data(), stride);
   }
 

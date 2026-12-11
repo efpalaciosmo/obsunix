@@ -17,7 +17,7 @@
 //                       [--preview-hz N] [--outputs none|one|both]
 //                       [--vertical off|preview|output] [--vertical-framing preset|fill]
 //                       [--stages-only|--pipeline-only] [--threads]
-//                       [--fresh-screen-copy] [--video-encoder NAME]
+//                       [--fresh-screen-copy] [--video-encoder NAME] [--no-gpu]
 
 #include <dirent.h>
 #include <sys/mman.h>
@@ -78,6 +78,7 @@ struct Options {
   bool stages = true;
   bool pipeline = true;
   bool show_threads = false;
+  bool use_gpu = true;
   bool fresh_screen_copy = false;
   std::string video_encoder;
 };
@@ -562,6 +563,7 @@ void run_pipeline(const Options& o) {
   cfg.video_bitrate_kbps = static_cast<std::uint32_t>(o.bitrate);
   cfg.keyframe_interval_frames = 2 * cfg.fps;
   cfg.video_encoder = o.video_encoder;
+  cfg.use_gpu = o.use_gpu;
   auto made = MediaEngine::create(cfg, clock, preview, o.vertical == "off" ? nullptr : &vertical_preview);
   if (!made) {
     std::fprintf(stderr, "engine: %s\n", made.error().message.c_str());
@@ -718,6 +720,7 @@ void run_pipeline(const Options& o) {
   engine.stop();
 
   const double wall = std::chrono::duration<double>(wall1 - wall0).count();
+  std::printf("  composition: %s\n", engine.compositor_summary().c_str());
   std::printf("\n  window: %.2f s of media\n", wall);
   std::printf("  CPU time per second of media: %.1f ms user + %.1f ms sys = %.1f ms  (%.1f %% of one core)\n",
               (cpu1.user - cpu0.user) * 1000 / wall, (cpu1.sys - cpu0.sys) * 1000 / wall,
@@ -825,6 +828,7 @@ int main(int argc, char** argv) {
     else if (a == "--vertical") o.vertical = next();
     else if (a == "--vertical-framing") o.framing = next();
     else if (a == "--video-encoder") o.video_encoder = next();
+    else if (a == "--no-gpu") o.use_gpu = false;
     else if (a == "--stages-only") o.pipeline = false;
     else if (a == "--pipeline-only") o.stages = false;
     else if (a == "--threads") o.show_threads = true;

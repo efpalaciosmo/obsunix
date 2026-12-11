@@ -22,3 +22,15 @@ executable(
   'probe.cpp',
   dependencies: [obsunix_screencast_dep],
 )
+
+# Manual check of the zero-copy path (not a test): a stand-in compositor on the
+# running PipeWire, the real receiver and the GPU compositor.
+loopback_gbm_dep = dependency('gbm', required: false)
+loopback_pipewire_dep = dependency('libpipewire-0.3', required: false, include_type: 'system')
+if loopback_gbm_dep.found() and loopback_pipewire_dep.found() and is_variable('obsunix_media_dep')
+  executable(
+    'obsunix-screencast-loopback',
+    'loopback.cpp',
+    dependencies: [obsunix_screencast_dep, obsunix_media_dep, loopback_gbm_dep, loopback_pipewire_dep],
+  )
+endif

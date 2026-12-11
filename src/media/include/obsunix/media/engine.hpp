@@ -49,9 +49,13 @@ struct MediaConfig {
   // Bound on each output's queue of encoded packets (see PacketRouter).
   std::size_t output_queue_limit_bytes = 8u * 1024 * 1024;
 
-  // Encoder element names; empty = best installed software encoder.
+  // Encoder element names; empty = best that works (see use_gpu). "software" as
+  // the video encoder forces a software one.
   std::string video_encoder;
   std::string audio_encoder;
+
+  // Encode and compose on the GPU when it can, else in software.
+  bool use_gpu = true;
 
   // true: a thread calls advance_to() from the Clock. false: the caller drives
   // advance_to() (deterministic tests, offline rendering).
@@ -158,6 +162,12 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
 
   // Encoders the engine would use, or why none can be used.
   std::expected<std::string, Reason> encoder_summary() const;
+  // What composes the canvases: "software", or the GPU (known once the media
+  // timeline has run).
+  std::string compositor_summary() const;
+  // True while a source frame in a DMA-BUF is read by the GPU where it is, so a
+  // capture need not copy it into memory first.
+  bool reads_dmabuf() const;
 
   // Called (from an engine or encoder thread) when encoding cannot run or
   // stops. A video encoder fault carries its canvas and silences the sinks of

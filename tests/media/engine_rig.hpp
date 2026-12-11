@@ -25,6 +25,7 @@ inline MediaConfig test_config() {
   c.height = 180;
   c.video_bitrate_kbps = 1500;
   c.run_thread = false;  // the test drives the media clock
+  c.use_gpu = false;     // the GPU paths have tests of their own
   return c;
 }
 

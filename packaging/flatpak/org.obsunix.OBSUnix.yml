@@ -5,8 +5,9 @@
 #
 #   * GStreamer, PipeWire, Wayland, EGL, xkbcommon, FreeType, fontconfig, GIO:
 #     org.gnome.Platform.
-#   * H.264 encoder (x264enc): org.freedesktop.Platform.codecs-extra, which the
-#     runtime declares as an extension and Flatpak installs together with it.
+#   * H.264 encoders: the GPU's (VA-API through the runtime's Mesa and its
+#     codecs extension, or NVIDIA's driver extension), with x264enc from
+#     org.freedesktop.Platform.codecs-extra as the software fallback.
 #   * AAC encoder (avenc_aac): gst-libav in the runtime itself.
 #
 # `obsunix --backends` and `obsunix --encode-check` report which of these the

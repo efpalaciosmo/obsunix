@@ -36,20 +36,25 @@ struct EncoderInfo {
   std::string video_element;  // e.g. "x264enc", "openh264enc"
   std::string audio_element;  // e.g. "avenc_aac", "fdkaacenc"
   bool hardware = false;
+  // GStreamer chain taking system-memory BGRA to what the video encoder reads.
+  std::string video_convert;
 };
 
 // Initializes GStreamer once. Returns false (with a reason) if it cannot.
 std::expected<void, Reason> ensure_gstreamer();
 
-// Names of the H.264 / AAC encoder elements installed, best choice first. The
-// first software entry of each list is what select_encoders() picks.
+// Names of the H.264 / AAC encoder elements installed, best choice first
+// (hardware before software). Installed does not mean usable on this machine.
 std::vector<std::string> installed_video_encoders();
 std::vector<std::string> installed_audio_encoders();
 
-// Picks encoders. Empty override means "best software encoder". Hardware
-// elements are selected only when named explicitly.
+// Picks encoders. With no override the video encoder is the first GPU encoder
+// that actually encodes a test picture here (NVIDIA, then VA-API for AMD and
+// Intel, then Intel Quick Sync), else the best software one. The override
+// "software" and `allow_hardware = false` skip the GPU. Test results are cached.
 std::expected<EncoderInfo, Reason> select_encoders(const std::string& video_override,
-                                                   const std::string& audio_override);
+                                                   const std::string& audio_override,
+                                                   bool allow_hardware = true);
 
 // A running encode graph, with either or both of:
 //   BGRA frames -> videoconvert -> H.264 -> h264parse (avc, au) -> packets

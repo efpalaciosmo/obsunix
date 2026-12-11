@@ -1,7 +1,7 @@
 # Media engine (packet P3)
 
 Composition of the horizontal and vertical canvases, timing, previews, and
-software H.264/AAC encoding behind the core's `VideoSink`, `AudioSink`, and
+H.264/AAC encoding (on the GPU when it can) behind the core's `VideoSink`, `AudioSink`, and
 `PacketDistributor` interfaces. Contract revision used: `obsunix-contract/4`. No
 public header under `include/obsunix/` was changed.
 
@@ -14,6 +14,7 @@ Namespace `obsunix::media`; headers in `src/media/include/obsunix/media/`.
 | `engine.hpp` | `MediaEngine` (implements `VideoSink`, `AudioSink`, `PacketDistributor`), `MediaConfig`, `MediaStats`. |
 | `core_binder.hpp` | `CoreMediaBinder`: a `StateObserver` that mirrors the active scene, mic gain/mute, and the active capture session per slot from the core into the engine. |
 | `compositor.hpp` | `plan_canvas()` (pure layer geometry) and `Compositor` (software scaler with clipping). |
+| `gpu_compositor.hpp` | `GpuCompositor`: the same composition on the GPU (EGL without a window, OpenGL ES 3). |
 | `audio_timeline.hpp` | `AudioTimeline`: mic blocks to continuous AAC-sized stereo chunks with gain/mute. |
 | `packet_router.hpp` | `PacketRouter`: per-output queues and keyframe/config attach rules. |
 
@@ -116,16 +117,56 @@ core.subscribe(binder);
   PNG through cairo and JPEG through libjpeg-turbo, in process, refusing files over 64 MB, 16384
   pixels a side or 40 megapixels. Animated images show nothing but their first frame.
 
+## GPU use
+
+On by default (`MediaConfig::use_gpu`), with software as the fallback at every step.
+
+* **Encoder.** With no override, `select_encoders()` takes the first of these that encodes three test
+  pictures here: NVIDIA (`nvcudah264enc`, `nvautogpuh264enc`, `nvh264enc`), VA-API for AMD and Intel,
+  integrated or not (`va*h264enc`, `va*h264lpenc`, one per device), Intel Quick Sync (`qsvh264enc`),
+  then `x264enc` or `openh264enc`. All run at constant bitrate without B-frames. A GPU encoder that
+  fails before its first packet is replaced by a software one without the outputs noticing; one that
+  fails later is reported as a fault and the next start is in software. GPU encoders are only given
+  pictures from 256×128 to 4096×4096, and the converter's output size is pinned: a 64×36 picture,
+  silently scaled by `vapostproc`, hung an AMD video engine during development.
+* **Composition.** `GpuCompositor` follows the same plan with the same integer sampling and BT.709
+  arithmetic, so its picture matches `Compositor` to within one level (overlay blending rounds on its
+  own). One instance serves both canvases. Without a hardware OpenGL ES 3 driver, or after five failed
+  pictures in a row, the engine composes in software.
+* **Screen frames.** While the compositor can import DMA-BUFs (`reads_dmabuf()`), the screen receiver
+  hands over the compositor's buffer instead of a copy; see the screencast README.
+* **Switches.** `OBSUNIX_GPU=0` turns all of this off. `OBSUNIX_VIDEO_ENCODER=software` keeps GPU
+  composition with a software encoder; naming an element uses it without any fallback.
+* **Check.** `obsunix --encode-check` prints the encoder and compositor in use.
+
+Measured in GNOME SDK 51 on a Ryzen 5 7600 with a Radeon RX 9060 XT: synthetic 4K screen at 60 fps,
+720p MJPEG camera, 1080p60 output at 6000 kbps. CPU is milliseconds per second of media for the whole
+process, including the benchmark's synthetic feeders (whose screen copy, about 400 ms, the zero-copy
+path does not make).
+
+| | Software | GPU |
+| --- | ---: | ---: |
+| horizontal output | 2726 | 706 |
+| both canvases encoded | 4683 | 919 |
+
+No run skipped a frame. Picture quality of the GPU and software encoders at equal bitrate was not
+compared. NVIDIA and Intel hardware were not available, so those encoders and drivers are untested.
+
+```sh
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-gpu-tests
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --pipeline-only --canvas 1920x1080 --fps 60 --bitrate 6000 --screen-fps 60
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --pipeline-only --canvas 1920x1080 --fps 60 --bitrate 6000 --screen-fps 60 --no-gpu
+```
+
 ## Selected plugins and formats
 
-Software encoding is the default. The optional VA-API path was exercised in
-GNOME SDK 51 (GStreamer 1.28.6); the code needs GStreamer ≥ 1.22.
+The GPU encoders are chosen as above; the rows below describe the formats.
 
 | Stage | Element chain | Notes |
 | --- | --- | --- |
-| Video in (one pipeline per canvas) | `appsrc` (BGRA, canvas size, `fps`) → `videoconvert` → I420 | Frame storage is wrapped, not copied. Offline mode blocks; real time drops the oldest queued frame if the encoder falls more than 4 frames behind. |
+| Video in (one pipeline per canvas) | `appsrc` (BGRA, canvas size, `fps`) → conversion → I420 or NV12 | Frame storage is wrapped, not copied. Offline mode blocks; real time drops the oldest queued frame if the encoder falls more than 4 frames behind. |
 | H.264 | `x264enc` if installed (`tune=zerolatency speed-preset=veryfast bframes=0`), else `openh264enc` (`rate-control=bitrate`) → `h264parse` → caps `video/x-h264,stream-format=avc,alignment=au` | No B-frames, so `dts == pts`. Defaults: 1280×720, 30 fps, 3000 kbps, keyframe every 60 frames. Fedora ships only `openh264enc` (from `gstreamer1-plugin-openh264` and the Cisco binary). |
-| H.264 (opt-in VA-API) | BGRA → `vapostproc` → NV12 in VA memory → `vah264enc` → the same H.264 parser and caps | If `vapostproc` is missing, `videoconvert` supplies NV12 in system memory. Capture and scene composition still run on the CPU. |
+| H.264 (GPU, preferred) | BGRA → `vapostproc` (VA-API, Quick Sync) or `cudaupload ! cudaconvert` (NVIDIA) → NV12 → the GPU encoder → the same H.264 parser and caps | `videoconvert` supplies NV12 in system memory when the GPU converter does not work. |
 | Audio in (one shared pipeline) | `appsrc` (F32LE interleaved stereo 48 kHz) → `audioconvert` → `audioresample` | |
 | AAC | first installed of `avenc_aac`, `fdkaacenc`, `voaacenc` → `aacparse` → caps `audio/mpeg,mpegversion=4,stream-format=raw` | AAC-LC, 128 kbps. Fedora: `fdkaacenc` (`gstreamer1-plugins-bad-free-extras`). |
 | Output | `appsink` per track | Packets are copied once out of GStreamer into a shared `std::vector<std::byte>`. |
@@ -138,9 +179,8 @@ GNOME SDK 51 (GStreamer 1.28.6); the code needs GStreamer ≥ 1.22.
   `AudioSpecificConfig`. Track ids: video 1, audio 2. `duration` is one frame (1/fps; 1024/48000 s).
 * Pixel assumptions for sources: alpha is ignored for `Bgra8`/`Rgba8`; `Nv12`/`I420` are BT.709 limited range; planes follow
   `VideoPlane` offsets and strides; frames whose planes do not fit their storage are rejected.
-* `MediaConfig::video_encoder` accepts an explicit encoder name. For the studio,
-  `--backends`, and `--encode-check`, set `OBSUNIX_VIDEO_ENCODER=vah264enc` to use
-  the VA-API path. NVENC was not tested.
+* `MediaConfig::video_encoder` accepts an explicit encoder name or `software`; the
+  studio, `--backends`, and `--encode-check` take it from `OBSUNIX_VIDEO_ENCODER`.
 
 ## Build and test
 
@@ -249,7 +289,9 @@ packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds
   needs P2/P1 to stamp from the shared `Clock`; revisit at P7 integration.
 * No source-clock conversion, drift correction between the mic's clock and the media clock beyond bounded-buffer trimming
   (`overflow_frames`), gain ramping, or level metering (P2).
-* Composition of both canvases is single-threaded software; see the measurements above. DMA-BUF/GPU import is not attempted.
-* Encoder faults are reported once; there is no automatic restart. The fault handler does not say which
-  canvas failed except in the message.
+* A composed picture still passes through memory on its way to the preview and the encoder; handing the
+  encoder a GPU surface directly is not attempted. Camera JPEG is decoded on the CPU.
+* The software fallback after a GPU encoder fails before its first packet has no test: provoking it
+  risks hanging the hardware.
+* Encoder faults are reported once; there is no automatic restart of a running output.
 * Both canvases use the same video bitrate.

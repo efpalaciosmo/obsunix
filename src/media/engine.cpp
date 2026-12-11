@@ -11,6 +11,7 @@
 #include <thread>
 
 #include "encoder.hpp"
+#include "obsunix/media/gpu_compositor.hpp"
 
 namespace obsunix::media {
 
@@ -54,6 +55,8 @@ struct EncoderSlot {
   std::unique_ptr<EncoderPipeline> pipeline;
   bool broken = false;  // failed; not retried while it stays wanted
   std::atomic<bool> fault{false};
+  std::atomic<bool> produced{false};  // this pipeline has delivered a packet
+  std::atomic<bool> refused{false};   // a GPU encoder failed before its first packet
 };
 
 // Everything one canvas owns. Tick thread only, except the atomics.
@@ -96,7 +99,7 @@ struct MediaEngine::Impl {
         system_timeline(c.audio_sample_rate, c.audio_chunk_frames,
                         c.audio_sample_rate * c.audio_prefill_ms / 1000,
                         c.audio_sample_rate * c.audio_max_buffer_ms / 1000),
-        encoders(select_encoders(c.video_encoder, c.audio_encoder)) {
+        encoders(select_encoders(c.video_encoder, c.audio_encoder, c.use_gpu)) {
     apply_preset(scene, Layout::ScreenOnly);
   }
 
@@ -110,7 +113,10 @@ struct MediaEngine::Impl {
     if (slot == SourceSlot::SystemAudio) return &system_timeline;
     return nullptr;
   }
+  // Written by the tick thread only; encoders_mutex guards it against readers.
   std::expected<EncoderInfo, Reason> encoders;
+  mutable std::mutex encoders_mutex;
+  std::atomic<bool> abandon_gpu_encoder{false};  // it failed while running
   std::unique_ptr<PacketRouter> router;
 
   // ---- scene and sources ----
@@ -203,13 +209,29 @@ struct MediaEngine::Impl {
   bool launch(EncoderSlot& slot, const EncoderConfig& config, EncoderPipeline::Callbacks callbacks,
               std::optional<CanvasId> canvas = std::nullopt) {
     slot.fault.store(false);
-    auto made = EncoderPipeline::create(config, *encoders, origin, std::move(callbacks));
+    slot.produced.store(false);
+    slot.refused.store(false);
+    auto made = EncoderPipeline::create(config, *encoders, origin, callbacks);
+    if (!made && config.video && use_software_encoder()) {
+      made = EncoderPipeline::create(config, *encoders, origin, std::move(callbacks));
+    }
     if (!made) {
       slot.broken = true;
       report_fault(made.error(), canvas);
       return false;
     }
     slot.pipeline = std::move(*made);
+    return true;
+  }
+
+  // Gives up an automatically chosen GPU encoder. False when there is nothing
+  // to give up (already software, or the encoder was named by the caller).
+  bool use_software_encoder() {
+    if (!cfg.video_encoder.empty() || !encoders || !encoders->hardware) return false;
+    auto software = select_encoders({}, cfg.audio_encoder, false);
+    if (!software) return false;
+    std::lock_guard lock(encoders_mutex);
+    encoders = std::move(software);
     return true;
   }
 
@@ -246,6 +268,15 @@ struct MediaEngine::Impl {
   }
 
   void reconcile_video(Canvas& c, bool wanted) {
+    // A GPU encoder that never produced anything is swapped for a software one
+    // under the outputs' feet: they are still waiting for their first packet.
+    const bool swap = c.video.pipeline && c.video.refused.load();
+    if (swap) {
+      c.video.pipeline.reset();
+      c.encoder_running.store(false);
+      router->reset_video(c.id);
+    }
+    if (swap || abandon_gpu_encoder.exchange(false)) use_software_encoder();
     if (retire(c.video, wanted)) {
       router->reset_video(c.id);
       c.encoder_running.store(false);
@@ -262,11 +293,22 @@ struct MediaEngine::Impl {
     EncoderPipeline::Callbacks cbs;
     cbs.config = [this, &c](EncodedPacket p) { router->publish_config(p, c.id); };
     cbs.packet = [this, &c](EncodedPacket p) {
+      c.video.produced.store(true, std::memory_order_relaxed);
       c.video_packets.fetch_add(1, std::memory_order_relaxed);
       if (p.keyframe) c.keyframes.fetch_add(1, std::memory_order_relaxed);
       router->publish(p, c.id);
     };
-    cbs.fault = [this, &c](Reason r) {
+    // As chosen now: the other canvas may switch before this one reports.
+    const bool gpu_choice = cfg.video_encoder.empty() && encoders->hardware;
+    cbs.fault = [this, &c, gpu_choice](Reason r) {
+      if (gpu_choice) {
+        if (!c.video.produced.load()) {
+          c.video.refused.store(true);
+          return;
+        }
+        abandon_gpu_encoder.store(true);
+        r.message += "; the next start uses software encoding";
+      }
       c.video.fault.store(true);
       r.message += " (" + std::string(to_string(c.id)) + " canvas)";
       report_fault(r, c.id);
@@ -302,6 +344,49 @@ struct MediaEngine::Impl {
     std::optional<VideoFrame> screen, camera;
   };
 
+  // One GPU compositor for both canvases, so each source picture is handed to
+  // the GPU once. Tick thread only.
+  std::unique_ptr<GpuCompositor> gpu;
+  bool gpu_tried = false;
+  int gpu_failures = 0;
+  mutable std::mutex gpu_mutex;  // guards gpu_name
+  std::string gpu_name;          // empty: composing in software
+  std::atomic<bool> gpu_imports{false};
+
+  void use_gpu_name(std::string name) {
+    std::lock_guard lock(gpu_mutex);
+    gpu_name = std::move(name);
+  }
+
+  VideoFrame draw(Canvas& c, const std::vector<Placement>& plan, const VideoFrame* screen,
+                  const VideoFrame* camera) {
+    // A black canvas is not worth a trip to the GPU.
+    if (gpu && !plan.empty()) {
+      auto made = gpu->compose(c.compositor.canvas(), plan, screen, camera, MediaTime{});
+      gpu_imports.store(gpu->imports_dmabuf());
+      if (made) {
+        gpu_failures = 0;
+        return std::move(*made);
+      }
+      // A driver that keeps failing (a reset, say) is left alone.
+      if (++gpu_failures >= 5) {
+        gpu.reset();
+        gpu_imports.store(false);
+        use_gpu_name({});
+      }
+    }
+    return c.compositor.compose(plan, screen, camera, MediaTime{});
+  }
+
+  void open_gpu() {
+    if (gpu_tried || !cfg.use_gpu) return;
+    gpu_tried = true;
+    gpu = GpuCompositor::create();
+    if (!gpu) return;
+    gpu_imports.store(gpu->imports_dmabuf());
+    use_gpu_name(gpu->renderer());
+  }
+
   // Brings the canvas picture up to date. A canvas that is neither encoded nor
   // watched costs no pixel work: its preview keeps repeating the last picture,
   // which is redone only when the layers themselves change (so a removed source
@@ -329,8 +414,8 @@ struct MediaEngine::Impl {
       else camera = in.camera->storage;
     }
     if (!c.composed || c.plan != plan || (live && (c.screen != screen || c.camera != camera))) {
-      c.result = c.compositor.compose(plan, in.screen ? &*in.screen : nullptr,
-                                      in.camera ? &*in.camera : nullptr, MediaTime{});
+      c.result = draw(c, plan, in.screen ? &*in.screen : nullptr,
+                      in.camera ? &*in.camera : nullptr);
       c.plan = plan;
       c.screen = std::move(screen);
       c.camera = std::move(camera);
@@ -380,6 +465,7 @@ struct MediaEngine::Impl {
   MediaTime advance(MediaTime now) {
     std::lock_guard tick(tick_mutex);
     if (!started) return now + milliseconds(10);
+    open_gpu();
     reconcile_encoders();
 
     const MediaTime rel = now - origin;
@@ -674,7 +760,15 @@ void MediaEngine::subscribe(CanvasId canvas, PacketSink& sink) {
 }
 void MediaEngine::unsubscribe(PacketSink& sink) { impl_->router->unsubscribe(sink); }
 
+std::string MediaEngine::compositor_summary() const {
+  std::lock_guard lock(impl_->gpu_mutex);
+  return impl_->gpu_name.empty() ? "software" : "GPU: " + impl_->gpu_name;
+}
+
+bool MediaEngine::reads_dmabuf() const { return impl_->gpu_imports.load(); }
+
 std::expected<std::string, Reason> MediaEngine::encoder_summary() const {
+  std::lock_guard lock(impl_->encoders_mutex);
   if (!impl_->encoders) return std::unexpected(impl_->encoders.error());
   return impl_->encoders->video_element + " + " + impl_->encoders->audio_element +
          (impl_->encoders->hardware ? " (hardware)" : " (software)");

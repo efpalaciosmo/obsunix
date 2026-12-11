@@ -31,6 +31,24 @@ if have_gstreamer
     dependencies: [obsunix_media_dep, obsunix_fixtures_dep, obsunix_test_main_dep] + gst_deps,
   )
   test('media-engine', media_engine_tests, suite: 'media', timeout: 120)
+
+  # GPU paths against the software ones; each skips itself without a GPU.
+  gpu_args = []
+  gpu_deps = []
+  test_gbm_dep = dependency('gbm', required: false)
+  if test_gbm_dep.found()
+    gpu_args += '-DOBSUNIX_TEST_HAVE_GBM'
+    gpu_deps += test_gbm_dep
+  endif
+  media_gpu_tests = executable(
+    'obsunix-media-gpu-tests',
+    'test_gpu.cpp',
+    'decode_support.cpp',
+    include_directories: include_directories('.'),
+    dependencies: [obsunix_media_dep, obsunix_fixtures_dep, obsunix_test_main_dep] + gst_deps + gpu_deps,
+    cpp_args: gpu_args,
+  )
+  test('media-gpu', media_gpu_tests, suite: 'media', timeout: 120)
 endif
 
 # Manual benchmark of the whole path (not a test): synthetic 4K screen, camera

@@ -9,7 +9,9 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
+#include <optional>
 #include <sstream>
 
 namespace obsunix::media {
@@ -17,7 +19,6 @@ namespace obsunix::media {
 namespace {
 
 constexpr std::array<const char*, 2> kSoftwareVideo = {"x264enc", "openh264enc"};
-constexpr std::array<const char*, 2> kHardwareVideo = {"vah264enc", "nvh264enc"};
 constexpr std::array<const char*, 3> kAudio = {"avenc_aac", "fdkaacenc", "voaacenc"};
 
 bool element_exists(const char* name) {
@@ -25,6 +26,115 @@ bool element_exists(const char* name) {
   if (!f) return false;
   gst_object_unref(f);
   return true;
+}
+
+// ---------------------------------------------------------- GPU encoders ----
+
+enum class Family { Software, Nvidia, Va, QuickSync };
+
+Family family_of(const std::string& element) {
+  if (element.starts_with("nv")) return Family::Nvidia;
+  if (element.starts_with("qsv")) return Family::QuickSync;
+  // vah264enc, vah264lpenc, and varenderD129h264enc for a second device.
+  if (element.starts_with("va") &&
+      (element.ends_with("h264enc") || element.ends_with("h264lpenc"))) {
+    return Family::Va;
+  }
+  return Family::Software;
+}
+
+// Every VA-API H.264 encoder registered: one per capable device, the full
+// encoders before the low-power ones.
+std::vector<std::string> va_encoders() {
+  std::vector<std::string> out;
+  GList* all = gst_registry_get_feature_list(gst_registry_get(), GST_TYPE_ELEMENT_FACTORY);
+  for (GList* l = all; l; l = l->next) {
+    const std::string name = gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(l->data));
+    if (family_of(name) == Family::Va) out.push_back(name);
+  }
+  gst_plugin_feature_list_free(all);
+  std::sort(out.begin(), out.end(), [](const std::string& a, const std::string& b) {
+    const auto key = [](const std::string& n) {
+      return std::pair{n.ends_with("lpenc"), n.size()};
+    };
+    return key(a) != key(b) ? key(a) < key(b) : a < b;
+  });
+  return out;
+}
+
+// Installed GPU encoders, best choice first.
+std::vector<std::string> hardware_video_encoders() {
+  std::vector<std::string> out;
+  for (const char* n : {"nvcudah264enc", "nvautogpuh264enc", "nvh264enc"}) {
+    if (element_exists(n)) out.emplace_back(n);
+  }
+  for (auto& n : va_encoders()) out.push_back(std::move(n));
+  if (element_exists("qsvh264enc")) out.emplace_back("qsvh264enc");
+  return out;
+}
+
+// Ways to get BGRA into the encoder, the one that keeps the work on the GPU first.
+std::vector<std::string> conversions_for(const std::string& element) {
+  const Family family = family_of(element);
+  if (family == Family::Software) return {"videoconvert ! video/x-raw,format=I420"};
+  std::vector<std::string> out;
+  if (family == Family::Nvidia) {
+    if (element_exists("cudaupload") && element_exists("cudaconvert")) {
+      out.emplace_back("cudaupload ! cudaconvert ! video/x-raw(memory:CUDAMemory),format=NV12");
+    }
+  } else {
+    // The postprocessor of the encoder's own device: va[renderDNNN]postproc.
+    std::string postproc = "vapostproc";
+    if (family == Family::Va) {
+      postproc = element.substr(0, element.rfind("h264")) + "postproc";
+    }
+    if (element_exists(postproc.c_str())) {
+      out.push_back(postproc + " ! video/x-raw(memory:VAMemory),format=NV12");
+    }
+  }
+  out.emplace_back("videoconvert ! video/x-raw,format=NV12");
+  return out;
+}
+
+// Sets a property when this version of the element has it (and, for an enum,
+// when it has that value), so one list serves several encoder generations.
+void set_if_present(GstElement* element, const char* name, const std::string& value) {
+  GParamSpec* spec = g_object_class_find_property(G_OBJECT_GET_CLASS(element), name);
+  if (!spec || !(spec->flags & G_PARAM_WRITABLE)) return;
+  if (G_IS_PARAM_SPEC_ENUM(spec) &&
+      !g_enum_get_value_by_nick(G_PARAM_SPEC_ENUM(spec)->enum_class, value.c_str())) {
+    return;
+  }
+  gst_util_set_object_arg(G_OBJECT(element), name, value.c_str());
+}
+
+// Live streaming settings for a GPU encoder: constant bitrate, no B-frames, no
+// look-ahead, a keyframe at the configured interval.
+void tune_hardware_encoder(GstElement* enc, const std::string& element, const EncoderConfig& c) {
+  const std::string interval = std::to_string(c.keyframe_interval_frames);
+  set_if_present(enc, "bitrate", std::to_string(c.video_bitrate_kbps));
+  for (const char* n : {"b-frames", "bframes"}) set_if_present(enc, n, "0");
+  switch (family_of(element)) {
+    case Family::Nvidia:
+      set_if_present(enc, "gop-size", interval);
+      set_if_present(enc, "rate-control", "cbr");
+      set_if_present(enc, "rc-mode", "cbr");
+      set_if_present(enc, "preset", element == "nvh264enc" ? "low-latency-hq" : "p4");
+      set_if_present(enc, "tune", "low-latency");
+      set_if_present(enc, "zerolatency", "true");
+      set_if_present(enc, "zero-reorder-delay", "true");
+      break;
+    case Family::Va:
+      set_if_present(enc, "key-int-max", interval);
+      set_if_present(enc, "rate-control", "cbr");
+      break;
+    case Family::QuickSync:
+      set_if_present(enc, "gop-size", interval);
+      set_if_present(enc, "rate-control", "cbr");
+      set_if_present(enc, "low-latency", "true");
+      break;
+    case Family::Software: break;
+  }
 }
 
 std::string video_encoder_description(const std::string& element, const EncoderConfig& c) {
@@ -36,14 +146,8 @@ std::string video_encoder_description(const std::string& element, const EncoderC
   } else if (element == "openh264enc") {
     s << " bitrate=" << c.video_bitrate_kbps * 1000u << " gop-size=" << c.keyframe_interval_frames
       << " rate-control=bitrate enable-frame-skip=false";
-  } else if (element == "vah264enc") {
-    s << " bitrate=" << c.video_bitrate_kbps << " key-int-max=" << c.keyframe_interval_frames
-      << " b-frames=0";
-  } else if (element == "nvh264enc") {  // not yet evaluated on hardware
-    s << " bitrate=" << c.video_bitrate_kbps << " gop-size=" << c.keyframe_interval_frames
-      << " bframes=0 zerolatency=true";
   }
-  return s.str();
+  return s.str();  // GPU encoders are set up by tune_hardware_encoder()
 }
 
 std::string audio_encoder_description(const std::string& element, const EncoderConfig& c) {
@@ -79,8 +183,8 @@ std::expected<void, Reason> ensure_gstreamer() {
 std::vector<std::string> installed_video_encoders() {
   std::vector<std::string> out;
   if (!ensure_gstreamer()) return out;
+  out = hardware_video_encoders();
   for (const char* n : kSoftwareVideo) if (element_exists(n)) out.emplace_back(n);
-  for (const char* n : kHardwareVideo) if (element_exists(n)) out.emplace_back(n);
   return out;
 }
 
@@ -91,23 +195,62 @@ std::vector<std::string> installed_audio_encoders() {
   return out;
 }
 
+namespace {
+
+// Whether the encoder really produces H.264 here: a driver can register an
+// element and still refuse to encode.
+bool encodes_a_picture(const EncoderInfo& info) {
+  EncoderConfig c;
+  c.audio = false;
+  c.width = 640;
+  c.height = 360;
+  c.video_bitrate_kbps = 1000;
+  c.blocking = true;
+  std::atomic<int> configs{0}, keyframes{0};
+  EncoderPipeline::Callbacks callbacks;
+  callbacks.config = [&](EncodedPacket) { ++configs; };
+  callbacks.packet = [&](EncodedPacket p) { keyframes += p.keyframe; };
+  auto pipeline = EncoderPipeline::create(c, info, MediaTime{}, std::move(callbacks));
+  if (!pipeline) return false;
+  VideoFrame frame;
+  frame.width = c.width;
+  frame.height = c.height;
+  frame.planes[0] = {0, c.width * 4};
+  frame.storage = std::make_shared<MemoryFrameStorage>(
+      std::vector<std::byte>(std::size_t{c.width} * c.height * 4));
+  // Fewer frames than the input queue holds, so a dead encoder cannot block.
+  for (int n = 0; n < 3; ++n) {
+    (*pipeline)->push_video(frame, MediaTime(n * 1'000'000'000LL / c.fps));
+  }
+  return (*pipeline)->finish() && configs > 0 && keyframes > 0;
+}
+
+// The first conversion with which `element` encodes, if any. Cached: the answer
+// does not change while the program runs.
+std::optional<std::string> working_conversion(const std::string& element,
+                                              const std::string& audio) {
+  static std::mutex mutex;
+  static std::map<std::string, std::optional<std::string>> known;
+  std::lock_guard lock(mutex);
+  if (const auto found = known.find(element); found != known.end()) return found->second;
+  std::optional<std::string> works;
+  for (const auto& conversion : conversions_for(element)) {
+    if (encodes_a_picture({element, audio, true, conversion})) {
+      works = conversion;
+      break;
+    }
+  }
+  known.emplace(element, works);
+  return works;
+}
+
+}  // namespace
+
 std::expected<EncoderInfo, Reason> select_encoders(const std::string& video_override,
-                                                   const std::string& audio_override) {
+                                                   const std::string& audio_override,
+                                                   bool allow_hardware) {
   if (auto g = ensure_gstreamer(); !g) return std::unexpected(g.error());
   EncoderInfo info;
-
-  if (!video_override.empty()) {
-    if (!element_exists(video_override.c_str()))
-      return std::unexpected(Reason{ErrorKind::Unavailable, "video encoder '" + video_override + "' is not installed"});
-    info.video_element = video_override;
-    info.hardware = std::find(kHardwareVideo.begin(), kHardwareVideo.end(), video_override) != kHardwareVideo.end();
-  } else {
-    for (const char* n : kSoftwareVideo) {
-      if (element_exists(n)) { info.video_element = n; break; }
-    }
-    if (info.video_element.empty())
-      return std::unexpected(Reason{ErrorKind::Unavailable, "no software H.264 encoder (x264enc or openh264enc) is installed"});
-  }
 
   if (!audio_override.empty()) {
     if (!element_exists(audio_override.c_str()))
@@ -120,7 +263,38 @@ std::expected<EncoderInfo, Reason> select_encoders(const std::string& video_over
     if (info.audio_element.empty())
       return std::unexpected(Reason{ErrorKind::Unavailable, "no AAC encoder (avenc_aac, fdkaacenc or voaacenc) is installed"});
   }
-  return info;
+
+  if (!video_override.empty() && video_override != "software") {
+    if (!element_exists(video_override.c_str()))
+      return std::unexpected(Reason{ErrorKind::Unavailable, "video encoder '" + video_override + "' is not installed"});
+    info.video_element = video_override;
+    info.hardware = family_of(video_override) != Family::Software;
+    // Named explicitly: use it even if the test fails, so the failure is seen.
+    info.video_convert = info.hardware
+                             ? working_conversion(video_override, info.audio_element)
+                                   .value_or(conversions_for(video_override).front())
+                             : conversions_for(video_override).front();
+    return info;
+  }
+
+  if (video_override.empty() && allow_hardware) {
+    for (const auto& element : hardware_video_encoders()) {
+      if (const auto conversion = working_conversion(element, info.audio_element)) {
+        info.video_element = element;
+        info.video_convert = *conversion;
+        info.hardware = true;
+        return info;
+      }
+    }
+  }
+  for (const char* n : kSoftwareVideo) {
+    if (element_exists(n)) {
+      info.video_element = n;
+      info.video_convert = conversions_for(n).front();
+      return info;
+    }
+  }
+  return std::unexpected(Reason{ErrorKind::Unavailable, "no usable H.264 encoder (GPU, x264enc or openh264enc) is installed"});
 }
 
 // ------------------------------------------------------------ pipeline ----
@@ -256,6 +430,13 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
   if (auto g = ensure_gstreamer(); !g) return std::unexpected(g.error());
 
   if (!c.video && !c.audio) return std::unexpected(Reason{ErrorKind::Internal, "encoder graph with no track"});
+  // GPU encoders are never given a size near their limits: an AMD video engine
+  // was hung by one, which resets it for every program using it.
+  if (c.video && family_of(info.video_element) != Family::Software &&
+      (c.width < 256 || c.height < 128 || c.width > 4096 || c.height > 4096)) {
+    return std::unexpected(Reason{ErrorKind::Unavailable,
+                                  "the picture size is outside what GPU encoders are used for"});
+  }
   const std::uint64_t frame_bytes = std::uint64_t{c.width} * c.height * 4;
   std::ostringstream d;
   if (c.video) {
@@ -264,15 +445,8 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
       << " max-bytes=" << frame_bytes * 4
       << " caps=video/x-raw,format=BGRA,width=" << c.width << ",height=" << c.height
       << ",framerate=" << c.fps << "/1";
-    if (info.video_element == "vah264enc") {
-      // VA-API takes NV12, not the I420 used by the software encoders. Keep the
-      // converted picture on the GPU when the matching postprocessor is present.
-      d << (element_exists("vapostproc")
-                ? " ! vapostproc ! video/x-raw(memory:VAMemory),format=NV12"
-                : " ! videoconvert ! video/x-raw,format=NV12");
-    } else {
-      d << " ! videoconvert ! video/x-raw,format=I420";
-    }
+    // The size is repeated so that a GPU converter cannot scale on its own.
+    d << " ! " << info.video_convert << ",width=" << c.width << ",height=" << c.height;
     d << " ! " << video_encoder_description(info.video_element, c)
       << " ! h264parse ! video/x-h264,stream-format=avc,alignment=au"
          " ! appsink name=vsink sync=false emit-signals=false ";
@@ -309,6 +483,7 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
     if (!impl->vsrc || !impl->venc || !impl->vsink) {
       return std::unexpected(Reason{ErrorKind::Internal, "encoder graph is missing an element"});
     }
+    tune_hardware_encoder(impl->venc, info.video_element, c);
     GstAppSinkCallbacks cbs{};
     cbs.new_sample = video_sample;
     gst_app_sink_set_callbacks(GST_APP_SINK(impl->vsink), &cbs, impl.get(), nullptr);

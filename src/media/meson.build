@@ -34,19 +34,30 @@ foreach d : gst_deps
   have_gstreamer = have_gstreamer and d.found()
 endforeach
 
+# The GPU compositor: EGL, with OpenGL ES reached through eglGetProcAddress.
+media_egl_dep = dependency('egl', required: false)
+media_gpu_args = []
+media_gpu_deps = []
+if media_egl_dep.found()
+  media_gpu_args += '-DOBSUNIX_MEDIA_HAVE_EGL'
+  media_gpu_deps += media_egl_dep
+endif
+
 if have_gstreamer
   obsunix_media_lib = static_library(
     'obsunix-media',
     'encoder.cpp',
     'core_binder.cpp',
     'engine.cpp',
+    'gpu_compositor.cpp',
     include_directories: [obsunix_inc, media_inc],
-    dependencies: [obsunix_media_core_dep] + gst_deps,
+    dependencies: [obsunix_media_core_dep] + gst_deps + media_gpu_deps,
+    cpp_args: media_gpu_args,
   )
   obsunix_media_dep = declare_dependency(
     link_with: obsunix_media_lib,
     include_directories: media_inc,
-    dependencies: [obsunix_media_core_dep] + gst_deps,
+    dependencies: [obsunix_media_core_dep] + gst_deps + media_gpu_deps,
   )
 else
   message('GStreamer development files not found: building the media engine without the encoder (tests/media runs the pure tests only)')

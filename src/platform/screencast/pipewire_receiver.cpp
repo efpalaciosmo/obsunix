@@ -7,6 +7,7 @@
 #include <spa/pod/builder.h>
 #include <spa/utils/result.h>
 
+#include <fcntl.h>
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -14,6 +15,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -38,6 +40,91 @@ std::optional<FormatMapping> map_format(spa_video_format f) {
   }
 }
 
+// The PipeWire buffers that frames still refer to. Owned by the receiver; frames
+// can outlive it and then have nothing to give back.
+struct Loans {
+  std::mutex mutex;         // guards `loop`
+  pw_loop* loop = nullptr;  // null once the receiver is going away
+  // Loop thread only.
+  pw_stream* stream = nullptr;
+  std::map<pw_buffer*, std::uint64_t> out;
+  std::uint64_t serial = 0;
+
+  struct Return {
+    pw_buffer* buffer;
+    std::uint64_t serial;
+  };
+
+  // On the loop thread. A buffer that was renegotiated away is not in `out`.
+  static int give_back(spa_loop*, bool, uint32_t, const void* data, size_t, void* user) {
+    auto* self = static_cast<Loans*>(user);
+    const auto& r = *static_cast<const Return*>(data);
+    const auto found = self->out.find(r.buffer);
+    if (found == self->out.end() || found->second != r.serial) return 0;
+    self->out.erase(found);
+    pw_stream_queue_buffer(self->stream, r.buffer);
+    return 0;
+  }
+};
+
+// A frame that stayed in the compositor's DMA-BUF. It has its own descriptor, so
+// the memory is valid however long the frame lives; the pixels are stable until
+// the buffer goes back, which happens when this is destroyed.
+class DmaBufStorage final : public FrameStorage {
+ public:
+  DmaBufStorage(UniqueFd fd, DmaBuf buffer, std::size_t size, std::weak_ptr<Loans> loans,
+                Loans::Return loan)
+      : fd_(std::move(fd)), buffer_(buffer), size_(size), loans_(std::move(loans)), loan_(loan) {
+    buffer_.fd = fd_.get();
+  }
+
+  ~DmaBufStorage() override {
+    if (mapped_ != MAP_FAILED) {
+      sync(DMA_BUF_SYNC_END);
+      ::munmap(mapped_, mapped_size_);
+    }
+    if (auto loans = loans_.lock()) {
+      std::lock_guard lock(loans->mutex);
+      // Queued to the loop, never waiting for it: the caller may hold locks.
+      if (loans->loop) {
+        pw_loop_invoke(loans->loop, &Loans::give_back, 0, &loan_, sizeof(loan_), false, loans.get());
+      }
+    }
+  }
+
+  // Mapped only if the pixels are wanted by the CPU after all.
+  std::span<const std::byte> bytes() const noexcept override {
+    std::call_once(once_, [this] {
+      mapped_size_ = buffer_.offset + size_;
+      mapped_ = ::mmap(nullptr, mapped_size_, PROT_READ, MAP_SHARED, fd_.get(), 0);
+      if (mapped_ != MAP_FAILED) sync(DMA_BUF_SYNC_START);
+    });
+    if (mapped_ == MAP_FAILED) return {};
+    return {static_cast<const std::byte*>(mapped_) + buffer_.offset, size_};
+  }
+  std::size_t size() const noexcept override { return size_; }
+  std::optional<DmaBuf> dmabuf() const noexcept override { return buffer_; }
+
+ private:
+  void sync(std::uint64_t phase) const noexcept {
+    dma_buf_sync s{phase | DMA_BUF_SYNC_READ};
+    ::ioctl(fd_.get(), DMA_BUF_IOCTL_SYNC, &s);
+  }
+
+  UniqueFd fd_;
+  DmaBuf buffer_;
+  std::size_t size_;
+  std::weak_ptr<Loans> loans_;
+  Loans::Return loan_;
+  mutable std::once_flag once_;
+  mutable void* mapped_ = MAP_FAILED;
+  mutable std::size_t mapped_size_ = 0;
+};
+
+// Buffers asked for, and how many the compositor keeps while others are lent.
+constexpr int kBuffers = 8;
+constexpr int kLeftToProducer = 3;
+
 void init_pipewire_once() {
   static std::once_flag once;
   std::call_once(once, [] { pw_init(nullptr, nullptr); });
@@ -45,14 +132,20 @@ void init_pipewire_once() {
 
 class Receiver final : public StreamReceiver {
  public:
-  Receiver(const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps)
-      : clock_(clock), max_fps_(std::move(max_fps)) {}
+  Receiver(const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps,
+           std::function<bool()> direct)
+      : clock_(clock), max_fps_(std::move(max_fps)), direct_(std::move(direct)) {}
 
   ~Receiver() override {
     if (!loop_) return;
     // Stop the thread first: after this no callback can run, so the objects
     // can be destroyed from here without locking or re-entry.
     stopping_ = true;
+    {
+      // Frames still out must not reach the loop once it is gone.
+      std::lock_guard lock(loans_->mutex);
+      loans_->loop = nullptr;
+    }
     pw_thread_loop_stop(loop_);
     if (stream_) {
       spa_hook_remove(&stream_hook_);
@@ -106,9 +199,16 @@ class Receiver final : public StreamReceiver {
       e.state_changed = &Receiver::on_state_changed;
       e.param_changed = &Receiver::on_param_changed;
       e.process = &Receiver::on_process;
+      e.add_buffer = &Receiver::on_add_buffer;
+      e.remove_buffer = &Receiver::on_remove_buffer;
       return e;
     }();
     pw_stream_add_listener(stream_, &stream_hook_, &stream_events, this);
+    {
+      std::lock_guard lock(loans_->mutex);
+      loans_->loop = pw_thread_loop_get_loop(loop_);
+    }
+    loans_->stream = stream_;
 
     std::uint8_t storage[1024];
     spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
@@ -234,6 +334,8 @@ class Receiver final : public StreamReceiver {
     const spa_pod* params[2];
     params[0] = static_cast<const spa_pod*>(spa_pod_builder_add_object(
         &b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers,
+        // A few spare ones, so that lending some does not starve the compositor.
+        SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(kBuffers, 2, 16),
         SPA_PARAM_BUFFERS_dataType,
         SPA_POD_CHOICE_FLAGS_Int(dmabuf ? (1 << SPA_DATA_DmaBuf)
                                         : ((1 << SPA_DATA_MemPtr) | (1 << SPA_DATA_MemFd)))));
@@ -254,25 +356,36 @@ class Receiver final : public StreamReceiver {
       newest = next;
     }
     if (!newest) return;
-    self->deliver(newest->buffer);
-    pw_stream_queue_buffer(self->stream_, newest);
+    if (!self->deliver(newest)) pw_stream_queue_buffer(self->stream_, newest);
+  }
+
+  static void on_add_buffer(void* data, pw_buffer*) { ++static_cast<Receiver*>(data)->buffers_; }
+
+  static void on_remove_buffer(void* data, pw_buffer* buffer) {
+    auto* self = static_cast<Receiver*>(data);
+    --self->buffers_;
+    self->loans_->out.erase(buffer);
   }
 
   // ---- helpers (loop thread) ----
 
-  void deliver(const spa_buffer* buffer) {
-    if (!format_ || !announced_ || buffer->n_datas < 1) return;
+  // True when the frame kept the buffer, which then comes back by itself.
+  bool deliver(pw_buffer* lent) {
+    const spa_buffer* buffer = lent->buffer;
+    if (!format_ || !announced_ || buffer->n_datas < 1) return false;
     const spa_data& d = buffer->datas[0];
-    if (!d.chunk) return;
-    if (d.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) return;
+    if (!d.chunk) return false;
+    if (d.chunk->flags & SPA_CHUNK_FLAG_CORRUPTED) return false;
     // A DMA-BUF's chunk and maxsize are placeholders for some producers (niri
     // reports 1 for both), so only plain memory buffers are checked against them.
-    if (!dmabuf_ && d.chunk->size == 0) return;
+    if (!dmabuf_ && d.chunk->size == 0) return false;
 
     const std::uint32_t stride =
         d.chunk->stride > 0 ? static_cast<std::uint32_t>(d.chunk->stride) : format_->width * 4;
     const std::size_t needed = static_cast<std::size_t>(stride) * format_->height;
     const std::size_t offset = d.chunk->offset;
+
+    if (dmabuf_ && lend(lent, d, stride, needed, offset)) return true;
 
     // A DMA-BUF is not mapped by PipeWire: map it for reading, bracketed by the
     // sync ioctls so the GPU's writes are visible, and unmap when done.
@@ -283,14 +396,14 @@ class Receiver final : public StreamReceiver {
     bool synced = false;
     const int fd = static_cast<int>(d.fd);
     if (dmabuf_) {
-      if (d.type != SPA_DATA_DmaBuf || fd < 0) return;
+      if (d.type != SPA_DATA_DmaBuf || fd < 0) return false;
       const off_t real = ::lseek(fd, 0, SEEK_END);  // the buffer's true size
-      if (real <= 0) return;
+      if (real <= 0) return false;
       available = static_cast<std::size_t>(real);
-      if (offset > available || needed > available - offset) return;
+      if (offset > available || needed > available - offset) return false;
       mapped_size = available;
       mapped = ::mmap(nullptr, mapped_size, PROT_READ, MAP_SHARED, fd, 0);
-      if (mapped == MAP_FAILED) return;
+      if (mapped == MAP_FAILED) return false;
       dma_buf_sync sync{DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ};
       synced = ::ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) == 0;
       base = mapped;
@@ -309,10 +422,37 @@ class Receiver final : public StreamReceiver {
         ::munmap(mapped, size);
       }
     } unmap{mapped, mapped_size, fd, synced};
-    if (!base || offset > available || needed > available - offset) return;
+    if (!base || offset > available || needed > available - offset) return false;
 
-    auto storage = frame_pool_.copy({static_cast<const std::byte*>(base) + offset, needed});
+    publish(buffer, stride,
+            frame_pool_.copy({static_cast<const std::byte*>(base) + offset, needed}));
+    return false;
+  }
 
+  // Publishes a DMA-BUF frame without copying it, if that is wanted and the
+  // compositor has buffers to spare.
+  bool lend(pw_buffer* lent, const spa_data& d, std::uint32_t stride, std::size_t needed,
+            std::size_t offset) {
+    if (!direct_ || !direct_() || d.type != SPA_DATA_DmaBuf) return false;
+    if (static_cast<int>(loans_->out.size()) + kLeftToProducer >= buffers_) return false;
+    const int fd = static_cast<int>(d.fd);
+    const off_t real = fd < 0 ? 0 : ::lseek(fd, 0, SEEK_END);
+    if (real <= 0 || offset > static_cast<std::size_t>(real) ||
+        needed > static_cast<std::size_t>(real) - offset) {
+      return false;
+    }
+    UniqueFd own(::fcntl(fd, F_DUPFD_CLOEXEC, 0));
+    if (own.get() < 0) return false;
+    const Loans::Return loan{lent, ++loans_->serial};
+    loans_->out[lent] = loan.serial;
+    const DmaBuf layout{-1, static_cast<std::uint32_t>(offset), stride, kModifierLinear};
+    publish(lent->buffer, stride,
+            std::make_shared<DmaBufStorage>(std::move(own), layout, needed, loans_, loan));
+    return true;
+  }
+
+  void publish(const spa_buffer* buffer, std::uint32_t stride,
+               std::shared_ptr<const FrameStorage> storage) {
     MediaTime pts = clock_.now();
     if (const auto* h = static_cast<const spa_meta_header*>(
             spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(spa_meta_header)))) {
@@ -359,6 +499,9 @@ class Receiver final : public StreamReceiver {
   std::atomic<bool> stopping_{false};
   std::optional<StreamFormat> format_;
   ScreenFramePool frame_pool_;
+  std::function<bool()> direct_;
+  std::shared_ptr<Loans> loans_ = std::make_shared<Loans>();
+  int buffers_ = 0;  // negotiated; loop thread
   bool announced_ = false;
   bool dmabuf_ = false;
   std::atomic<bool> ended_{false};
@@ -366,22 +509,25 @@ class Receiver final : public StreamReceiver {
 
 class Factory final : public StreamReceiverFactory {
  public:
-  Factory(const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps)
-      : clock_(clock), max_fps_(std::move(max_fps)) {}
+  Factory(const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps,
+          std::function<bool()> direct)
+      : clock_(clock), max_fps_(std::move(max_fps)), direct_(std::move(direct)) {}
   std::shared_ptr<StreamReceiver> create() override {
-    return std::make_shared<Receiver>(clock_, max_fps_);
+    return std::make_shared<Receiver>(clock_, max_fps_, direct_);
   }
 
  private:
   const Clock& clock_;
   std::shared_ptr<const std::atomic<std::uint32_t>> max_fps_;
+  std::function<bool()> direct_;
 };
 
 }  // namespace
 
 std::shared_ptr<StreamReceiverFactory> make_pipewire_receiver_factory(
-    const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps) {
-  return std::make_shared<Factory>(clock, std::move(max_fps));
+    const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps,
+    std::function<bool()> direct) {
+  return std::make_shared<Factory>(clock, std::move(max_fps), std::move(direct));
 }
 
 }  // namespace obsunix::screencast

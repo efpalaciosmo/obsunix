@@ -34,7 +34,7 @@ Core commands and state carry application values. D-Bus proxies, PipeWire handle
 | Contract | Required behavior |
 | --- | --- |
 | Source identity | A selection identifies the device or portal stream and the current capture session. A PipeWire object ID, object serial, and portal file descriptor have distinct roles. |
-| Video frame | Publish dimensions, pixel format, presentation timestamp, and a reference to the frame storage with a defined lifetime. Begin with a memory-backed fixture, including plane offsets and strides where relevant. Texture or DMA-BUF adapters must preserve the same composition behavior. |
+| Video frame | Publish dimensions, pixel format, presentation timestamp, and a reference to the frame storage with a defined lifetime. Begin with a memory-backed fixture, including plane offsets and strides where relevant. Texture or DMA-BUF adapters must preserve the same composition behavior. A DMA-BUF storage describes its buffer with `FrameStorage::dmabuf()`, answers `size()` without mapping, and maps only when `bytes()` is asked for. |
 | Audio block | Publish sample rate, channel layout, frame count, timestamp, and lifetime. Apply the current mic gain and mute. Represent disconnected or muted input as silence in outputs that continue. |
 | Clock | Convert source timestamps to a shared monotonic media timeline. Preview redraw timing follows the shell. Encoding stays driven by the media clock when the window is occluded or minimized. |
 | Preview | Publish the composed scene before output-specific encoding. An overloaded UI retains the newest available frame. It may skip older frames without affecting outputs. |

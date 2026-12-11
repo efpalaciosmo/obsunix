@@ -149,8 +149,13 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
   } else {
     std::function<std::string()> parent;
     if (o.parent_window) parent = [parent = o.parent_window] { return parent->get(); };
+    std::function<bool()> direct;
+#ifdef OBSUNIX_APP_HAVE_MEDIA
+    // The engine outlives the capture adapter, which asks it per frame.
+    if (auto* engine = m.engine.get()) direct = [engine] { return engine->reads_dmabuf(); };
+#endif
     m.screen = screencast::make_desktop_screencast_adapter(m.feed.get(), *m.clock,
-                                                           m.capture_rate.value(), parent);
+                                                           m.capture_rate.value(), parent, direct);
   }
 
   auto stub = [&](const char* what) -> std::unique_ptr<CaptureAdapter> {

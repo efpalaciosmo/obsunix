@@ -145,7 +145,7 @@ class CountingSink final : public PacketSink {
 };
 
 // Evidence that the encoders this binary will use actually work where it runs
-// (in the Flatpak sandbox: the runtime's x264enc and AAC encoder), without a
+// (in the Flatpak sandbox: the GPU's encoder or x264enc, and AAC), without a
 // desktop, a portal, or a recording adapter.
 int run_encode_check(std::ostream& out, std::ostream& err) {
   auto app = Composition::create(studio_options());
@@ -183,6 +183,7 @@ int run_encode_check(std::ostream& out, std::ostream& err) {
   std::this_thread::sleep_for(std::chrono::seconds(2));
   engine->detach(OutputKind::Recording);
 
+  out << "composition: " << engine->compositor_summary() << '\n';
   std::lock_guard lock(sink.mu_);
   out << "headers first: " << (sink.first_is_config ? "yes" : "no")
       << ", video config: " << sink.video_config << ", audio config: " << sink.audio_config
@@ -308,6 +309,10 @@ CompositionOptions studio_options() {
   CompositionOptions options;
   if (const char* encoder = std::getenv("OBSUNIX_VIDEO_ENCODER")) {
     options.media_config.video_encoder = encoder;
+  }
+  // OBSUNIX_GPU=0 composes and encodes in software, for a driver that misbehaves.
+  if (const char* gpu = std::getenv("OBSUNIX_GPU"); gpu && std::string_view(gpu) == "0") {
+    options.media_config.use_gpu = false;
   }
 #ifdef OBSUNIX_APP_HAVE_RECORDING
   options.make_recording = [](PacketDistributor& distributor) -> std::unique_ptr<RecordingAdapter> {

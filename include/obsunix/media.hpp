@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -44,6 +45,15 @@ constexpr std::uint8_t plane_count(PixelFormat format) noexcept {
   }
 }
 
+// A packed single-plane frame in a DMA-BUF, which a GPU can read in place. The
+// descriptor belongs to the storage and stays open as long as it does.
+struct DmaBuf {
+  int fd = -1;
+  std::uint32_t offset = 0;
+  std::uint32_t stride = 0;
+  std::uint64_t modifier = 0;  // DRM format modifier; 0 is linear
+};
+
 // Owner of frame memory. A VideoFrame holds a shared reference, so the bytes
 // stay valid for as long as any copy of the frame exists. Memory-backed storage
 // is the baseline; texture or DMA-BUF storage can subclass this and must keep
@@ -52,6 +62,10 @@ class FrameStorage {
  public:
   virtual ~FrameStorage() = default;
   virtual std::span<const std::byte> bytes() const noexcept = 0;
+  // The size of bytes(), without bringing GPU memory within the CPU's reach.
+  virtual std::size_t size() const noexcept { return bytes().size(); }
+  // Set when the same pixels can also be read by a GPU where they are.
+  virtual std::optional<DmaBuf> dmabuf() const noexcept { return std::nullopt; }
 };
 
 class MemoryFrameStorage final : public FrameStorage {
