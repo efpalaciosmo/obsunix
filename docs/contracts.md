@@ -27,6 +27,7 @@ Core commands and state carry application values. D-Bus proxies, PipeWire handle
 - Since `obsunix-contract/2`: scenes (`SceneId`) place the screen and camera independently on a horizontal and a vertical canvas (`CanvasId`); each streaming destination (`DestinationId`) has its own canvas, session and state, including reconnecting. See `include/obsunix/scene.hpp`, `state.hpp`, and `commands.hpp`.
 - Since `obsunix-contract/3`: `VideoSettings` (resolution, frame rate, bitrate) is core state, changed only while no output is busy, and applies to both canvases; a host with a secret store reads keys with `Core::stream_key` and returns them with `RestoreStreamKey`.
 - Since `obsunix-contract/4`: system audio is a fourth source slot (`SourceSlot::SystemAudio`, with its own volume and mute); `AudioSink::on_audio_block` names the slot; `CoreAdapters::system_audio` is optional. Scenes hold text and image overlays (`AddOverlay`, `UpdateOverlay`, `SetOverlayBox`, `RemoveOverlay`), drawn above the sources on each canvas. Outputs still need a visible video source. Platform accounts and chat are a separate interface (`accounts.hpp`) that the core does not know about.
+- Since `obsunix-contract/5`: `Accounts` sets up YouTube broadcasts (`prepare_live`, `ingest`, `set_visibility`; `AccountState::live`). The stream key is returned by `ingest()` and is never part of a snapshot.
 
 ## Media exchange
 

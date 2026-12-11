@@ -248,6 +248,7 @@ bool StudioController::request_close() {
 }
 
 void StudioController::stop_outputs_for_close() {
+  cancel_youtube_setup();
   ui_.closing = true;
   ui_.close_dialog = false;
   const auto& r = snapshot_.recording;
@@ -542,8 +543,83 @@ bool StudioController::poll_accounts() {
   if (ui_.accounts && ui_.accounts->revision == hooks_.accounts->revision()) return false;
   ui_.accounts = std::make_shared<const AccountsSnapshot>(hooks_.accounts->snapshot());
   sync_accounts_dialog();
+  follow_youtube();
   mark();
   return true;
+}
+
+bool StudioController::youtube_signed_in() const {
+  return ui_.accounts &&
+         ui_.accounts->account(Platform::YouTube).sign_in == SignInState::SignedIn;
+}
+
+void StudioController::request_youtube_destination() {
+  if (ui_.preparing_live || youtube_destination(snapshot_)) return;
+  awaiting_ingest_ = true;
+  hooks_.accounts->prepare_live(false);
+}
+
+bool StudioController::needs_youtube(const DestinationState& destination) const {
+  return destination.name == kYouTubeDestination && youtube_signed_in();
+}
+
+void StudioController::go_live_on_youtube(std::vector<Command> then) {
+  if (ui_.preparing_live) return;
+  awaiting_ingest_ = false;
+  after_live_ = std::move(then);
+  ui_.preparing_live = true;
+  ui_.notice.reset();
+  hooks_.accounts->prepare_live(true);
+  mark();
+  poll_accounts();
+}
+
+void StudioController::cancel_youtube_setup() {
+  if (!ui_.preparing_live) return;
+  ui_.preparing_live = false;
+  after_live_.clear();
+  hooks_.accounts->set_chat(Platform::YouTube, false);
+  mark();
+}
+
+void StudioController::follow_youtube() {
+  const AccountState& youtube = ui_.accounts->account(Platform::YouTube);
+  const bool signed_in = youtube.sign_in == SignInState::SignedIn;
+  if (add_after_sign_in_ && signed_in) {
+    add_after_sign_in_ = false;
+    request_youtube_destination();  // its answer arrives with a later wake
+    return;
+  }
+  if (!awaiting_ingest_ && !ui_.preparing_live) return;
+  if (youtube.live == LiveSetup::Preparing) return;
+  const auto ingest = youtube.live == LiveSetup::Ready ? hooks_.accounts->ingest() : std::nullopt;
+  const bool going_live = ui_.preparing_live;
+  awaiting_ingest_ = false;
+  ui_.preparing_live = false;
+  const auto then = std::exchange(after_live_, {});
+  if (!ingest) {
+    const std::string why = !signed_in ? "Sign in to YouTube again." : youtube.live_note;
+    ui_.notice = Notice{"YouTube is not ready. " + why +
+                            (going_live ? " Turn that destination off to go live without it." : ""),
+                        Tone::Warn};
+    return;
+  }
+  const DestinationState* d = youtube_destination(snapshot_);
+  if (!going_live) {
+    if (d) return;
+    ui_.pending.destination_add = true;
+    submit(AddDestination{kYouTubeDestination, ingest->endpoint, ingest->key,
+                          CanvasId::Horizontal});
+    return;
+  }
+  if (d && !d->busy()) {
+    submit(UpdateDestination{d->id, d->name, ingest->endpoint, ingest->key, d->canvas});
+  }
+  for (const auto& command : then) {
+    if (std::holds_alternative<StartBroadcast>(command)) ui_.pending.broadcast = true;
+    submit(command);
+  }
+  ui_.chat_tab = true;
 }
 
 // Fields follow what the platform reports until the user types in them.
@@ -604,17 +680,24 @@ void StudioController::accounts_action(ControlId id) {
       AccountsDialog& d = *ui_.accounts_dialog;
       const AccountState& a = ui_.accounts->account(d.platform);
       if (id.action == Action::SignIn) {
+        if (d.platform == Platform::YouTube) add_after_sign_in_ = true;
         hooks_.accounts->configure(d.platform, trimmed(d.client_id.text),
                                    trimmed(d.client_secret.text));
         hooks_.accounts->sign_in(d.platform);
         d.client_secret = {};
         focus_ = control(Action::CloseAccounts);
       } else if (id.action == Action::CancelSignIn) {
+        if (d.platform == Platform::YouTube) add_after_sign_in_ = false;
         hooks_.accounts->cancel_sign_in(d.platform);
       } else if (id.action == Action::SignOut) {
+        if (d.platform == Platform::YouTube) add_after_sign_in_ = false;
         hooks_.accounts->sign_out(d.platform);
         d.title = {};
         d.category = {};
+      } else if (id.action == Action::ChooseVisibility) {
+        hooks_.accounts->set_visibility(static_cast<Visibility>(id.arg));
+      } else if (id.action == Action::AddAccountDestination) {
+        request_youtube_destination();
       } else if (id.action == Action::OpenVerification) {
         if (hooks_.open_uri && a.verification_url.starts_with("https://")) {
           hooks_.open_uri(a.verification_url);
@@ -696,6 +779,10 @@ bool StudioController::mic_silent() const {
 }
 
 void StudioController::start_broadcast() {
+  const DestinationState* youtube = youtube_destination(snapshot_);
+  if (youtube && youtube->enabled && needs_youtube(*youtube)) {
+    return go_live_on_youtube({StartBroadcast{}});
+  }
   ui_.pending.broadcast = true;
   submit(StartBroadcast{});
 }
@@ -948,6 +1035,10 @@ void StudioController::activate(ControlId id) {
     case Action::ToggleDestination: {
       const auto* d = snapshot_.destination(destination_of);
       if (!d || destination_pending()) break;
+      if (snapshot_.broadcasting && !d->enabled && needs_youtube(*d)) {
+        go_live_on_youtube({SetDestinationEnabled{destination_of, true}});
+        break;
+      }
       ui_.pending.destinations.push_back(destination_of.value);
       submit(SetDestinationEnabled{destination_of, !d->enabled});
       break;
@@ -955,6 +1046,11 @@ void StudioController::activate(ControlId id) {
     case Action::RetryDestination: {
       const auto* d = snapshot_.destination(destination_of);
       if (!d || d->phase != StreamPhase::Failed || destination_pending()) break;
+      if (needs_youtube(*d)) {
+        go_live_on_youtube({SetDestinationEnabled{destination_of, false},
+                            SetDestinationEnabled{destination_of, true}});
+        break;
+      }
       ui_.pending.destinations.push_back(destination_of.value);
       // Off and on again is the core's retry; both are processed in one pump.
       submit(SetDestinationEnabled{destination_of, false});
@@ -970,11 +1066,20 @@ void StudioController::activate(ControlId id) {
     case Action::ToggleBroadcast:
       if (ui_.pending.broadcast) break;
       if (snapshot_.broadcasting) {
+        cancel_youtube_setup();
         ui_.pending.broadcast = true;
         submit(StopBroadcast{});
         break;
       }
+      if (ui_.preparing_live) {
+        cancel_youtube_setup();
+        break;
+      }
       ui_.preflight = preflight_warnings(snapshot_, mic_silent());
+      if (const auto* d = youtube_destination(snapshot_);
+          d && d->enabled && ui_.accounts && !youtube_signed_in()) {
+        ui_.preflight.push_back("YouTube is signed out: no broadcast will be created there");
+      }
       if (ui_.preflight.empty()) {
         start_broadcast();
       } else {
@@ -1065,6 +1170,8 @@ void StudioController::activate(ControlId id) {
     case Action::SignOut:
     case Action::OpenVerification:
     case Action::UpdateStreamInfo:
+    case Action::ChooseVisibility:
+    case Action::AddAccountDestination:
     case Action::CloseAccounts: accounts_action(id); break;
     case Action::FieldClientId:
     case Action::FieldClientSecret:

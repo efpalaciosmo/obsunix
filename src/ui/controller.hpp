@@ -195,6 +195,16 @@ class StudioController final : public StateObserver {
   void open_accounts(Platform platform);
   void sync_accounts_dialog();
   void accounts_action(ControlId id);
+  bool youtube_signed_in() const;
+  // Gets the stream key and adds the destination for it.
+  void request_youtube_destination();
+  // True if turning this destination on needs a YouTube broadcast first.
+  bool needs_youtube(const DestinationState& destination) const;
+  // Has YouTube set a broadcast up, then sends `then`.
+  void go_live_on_youtube(std::vector<Command> then);
+  void cancel_youtube_setup();
+  // Acts on what YouTube answered.
+  void follow_youtube();
 
   // ---- overlays ----
   void open_overlay_editor(OverlayId id, OverlayKind kind);
@@ -236,6 +246,9 @@ class StudioController final : public StateObserver {
   bool awaiting_settle_ = false;  // something was submitted since the last settle()
   std::string shown_elapsed_;
   std::optional<MediaTime> mic_quiet_since_;  // open and without signal since then
+  bool add_after_sign_in_ = false;  // the user is signing in to YouTube here
+  bool awaiting_ingest_ = false;    // for a destination to add
+  std::vector<Command> after_live_;  // waiting for the YouTube broadcast
 };
 
 }  // namespace obsunix::ui

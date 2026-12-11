@@ -1,9 +1,9 @@
 # Platform accounts and chat
 
-Signing in to Twitch and YouTube, changing the stream's title (and Twitch's category), and reading
-both chats. It implements `obsunix::Accounts` (`include/obsunix/accounts.hpp`) and is independent
-of the core: nothing here affects what is captured or sent. Streaming still uses the destination's
-stream key.
+Signing in to Twitch and YouTube, changing the stream's title (and Twitch's category), reading
+both chats, and setting up YouTube broadcasts. It implements `obsunix::Accounts`
+(`include/obsunix/accounts.hpp`) and is independent of the core: the studio is what hands a
+platform's stream key to a destination. Twitch streaming still uses a pasted stream key.
 
 ## Setting up
 
@@ -15,14 +15,37 @@ The repository ships no application credentials. Each user registers their own a
 | Twitch | an application at dev.twitch.tv/console with client type **Public** | Client ID |
 | YouTube | in Google Cloud: enable *YouTube Data API v3*, create an OAuth client of type **TVs and Limited Input devices**; add yourself as a test user while the consent screen is in testing | Client ID and client secret |
 
+For YouTube the channel also needs live streaming enabled (YouTube can take a day to turn it on the
+first time). Setting the consent screen to **In production** avoids signing in again every week;
+Google only allows that once its Branding page is complete, and then shows an "unverified app"
+warning at sign-in.
+
 Facebook is not supported: its live and comment APIs require app review.
+
+## Going live on YouTube
+
+1. **Sign in with Google.** The studio gets the stream key of its own reusable stream (named
+   `OBSUnix`, created the first time) and adds the **YouTube account** destination. For an earlier
+   sign-in there is an **Add YouTube destination** button.
+2. **Start broadcast.** Before anything is sent, a broadcast bound to that stream is created with
+   the saved title and visibility (**Unlisted** until you choose another; always declared *not made
+   for kids*). It starts when video arrives and ends when it stops. The Chat tab opens with the chat
+   already on. If YouTube refuses, nothing starts and the reason is shown.
+
+- A broadcast already live, or created earlier with the same title and visibility and never
+  started, is reused. Broadcasts bound to other streams (scheduled by hand) are left alone.
+- The destination is recognized by its name. Renamed, it is an ordinary destination.
+- If the connection stays down long enough for YouTube to end the broadcast, stop and start again:
+  an automatic reconnection does not create a new one.
+- Setting up a broadcast costs about 100 quota units, and creating the stream 50 once.
 
 ## How it works
 
 - **Sign-in** is the OAuth device flow: the studio shows a code and the platform's page. Scopes:
   Twitch `channel:manage:broadcast chat:read`; Google `youtube`.
 - **Storage.** Refresh tokens and the Google client secret go to the desktop keyring
-  (`org.obsunix.Account`). Client IDs go to `accounts.conf` next to the other settings (mode 0600).
+  (`org.obsunix.Account`). Client IDs and the YouTube title and visibility go to `accounts.conf` next
+  to the other settings (mode 0600). The YouTube stream key is stored like any destination's.
   Access tokens stay in memory. Without a keyring a sign-in lasts until the studio closes. **Sign
   out** revokes and erases the token; the client secret is kept.
 - **Lifetimes set by the platforms.** Twitch refresh tokens of public applications work once and

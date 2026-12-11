@@ -3,6 +3,7 @@
 // Accounts a test or the demo writes by hand, recording what was asked.
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,6 +16,7 @@ class FakeAccounts final : public Accounts {
  public:
   AccountsSnapshot state;
   std::vector<std::string> calls;
+  std::optional<StreamIngest> stream;
 
   AccountState& account(Platform p) { return state.accounts[platform_index(p)]; }
   // Makes the changes to `state` visible, like an answer from the platform.
@@ -42,6 +44,17 @@ class FakeAccounts final : public Accounts {
     account(p).chat = on ? ChatLink::Connecting : ChatLink::Off;
     publish();
   }
+  void set_visibility(Visibility v) override {
+    note(Platform::YouTube, std::string("visibility ") + visibility_name(v));
+    account(Platform::YouTube).visibility = v;
+    publish();
+  }
+  void prepare_live(bool go_live) override {
+    note(Platform::YouTube, go_live ? "prepare live" : "prepare stream");
+    account(Platform::YouTube).live = LiveSetup::Preparing;
+    publish();
+  }
+  std::optional<StreamIngest> ingest() const override { return stream; }
 
  private:
   void note(Platform p, const std::string& what) {

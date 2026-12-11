@@ -148,6 +148,18 @@ std::vector<Scenario> scenarios() {
          r.click(control(Action::OpenAccounts));
          r.click(control(Action::AccountsPlatform, Platform::YouTube));
        }},
+      {"signed-in-youtube", "signed in to YouTube, without its destination",
+       [](Rig& r) {
+         auto& youtube = r.accounts.account(Platform::YouTube);
+         youtube.sign_in = SignInState::SignedIn;
+         youtube.user_name = "My Channel";
+         youtube.title = "Building a studio";
+         youtube.info_note = "A broadcast is created when you go live.";
+         r.accounts.publish();
+         r.ctl.poll_accounts();
+         r.click(control(Action::BroadcastTab, std::int64_t{1}));
+         r.click(control(Action::OpenAccounts));
+       }},
       {"vertical-editing", "editing the vertical canvas, camera selected",
        [](Rig& r) {
          base_scene(r);

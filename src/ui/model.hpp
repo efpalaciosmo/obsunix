@@ -113,6 +113,8 @@ enum class Action : std::uint8_t {
   OpenVerification,
   UpdateStreamInfo,
   CloseAccounts,
+  ChooseVisibility,      // arg: Visibility
+  AddAccountDestination,
   // other
   DismissNotice,
   KeepOpen,  // close dialog
@@ -293,6 +295,11 @@ struct VideoDialogView {
   Button done;
 };
 
+// The destination the studio keeps for a signed-in YouTube account. It is known
+// by this name: renamed, it is an ordinary destination.
+inline constexpr const char* kYouTubeDestination = "YouTube account";
+const DestinationState* youtube_destination(const Snapshot& snapshot);
+
 // Services offered in the destination editor; picking one fills the server URL.
 // The first is "any other server".
 struct StreamService {
@@ -377,6 +384,8 @@ struct AccountsView {
   std::string url;
   std::optional<FieldView> title;     // signed in
   std::optional<FieldView> category;  // signed in, Twitch
+  std::optional<Visibility> visibility;  // signed in, YouTube
+  std::optional<Button> add_destination;  // signed in, YouTube without one
   std::string hint;
   Tone hint_tone = Tone::Neutral;
   std::optional<Button> primary;  // sign in, open the page, or update
@@ -588,6 +597,7 @@ struct LocalUi {
   std::shared_ptr<const AccountsSnapshot> accounts;  // null: the host has none
   bool chat_tab = false;
   std::optional<AccountsDialog> accounts_dialog;
+  bool preparing_live = false;  // a YouTube broadcast is being set up
   bool can_open_uri = false;
   std::optional<float> gain_drag;
   SourceSlot gain_slot = SourceSlot::Microphone;  // whose volume is being set

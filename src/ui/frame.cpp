@@ -944,7 +944,7 @@ class Builder {
 
   void accounts_dialog(float W, float H) {
     const auto& d = *v_.accounts_dialog;
-    const Rect r = modal_panel(W, H, 480, 380);
+    const Rect r = modal_panel(W, H, 480, 420);
     const float x = r.x + 20;
     const float w = r.w - 40;
     text("Accounts and title", {x, r.y + 18, w, 26}, kText, 17, true);
@@ -966,6 +966,21 @@ class Builder {
     add_field(Action::FieldClientSecret, d.client_secret);
     add_field(Action::FieldStreamTitle, d.title);
     add_field(Action::FieldStreamCategory, d.category);
+    if (d.visibility) {
+      text("Who can watch", {x, y, w, 18}, kText, kSmall);
+      fill({x, y + 20, w, 34}, kWindow, 8);
+      const float third = (w - 6) / 3;
+      for (const auto who : kVisibilities) {
+        segment(control(Action::ChooseVisibility, static_cast<std::int64_t>(who)),
+                {x + 3 + third * static_cast<float>(who), y + 23, third, 28},
+                visibility_name(who), *d.visibility == who);
+      }
+      y += 62;
+    }
+    if (d.add_destination) {
+      button(control(Action::AddAccountDestination), {x, y, w, 30}, *d.add_destination);
+      y += 36;
+    }
     if (!d.code.empty()) {
       text(d.url, {x, y, w, 20}, kText, kFont);
       fill({x, y + 26, w, 52}, kWindow, 8);
@@ -977,8 +992,9 @@ class Builder {
     const float by = r.bottom() - 18 - 34;
     float right = r.right() - 20;
     if (d.primary) {
-      button(control(d.primary_action), {right - 120, by, 120, 34}, *d.primary, Style::Primary);
-      right -= 130;
+      const float pw = std::max(120.0f, tw(d.primary->label, kFont, true) + 32);
+      button(control(d.primary_action), {right - pw, by, pw, 34}, *d.primary, Style::Primary);
+      right -= pw + 10;
     }
     button(control(Action::CloseAccounts), {right - 100, by, 100, 34}, d.close);
     if (d.secondary) button(control(d.secondary_action), {x, by, 110, 34}, *d.secondary);

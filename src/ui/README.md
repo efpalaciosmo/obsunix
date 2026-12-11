@@ -1,6 +1,6 @@
 # Studio UI
 
-Contract revision used: `obsunix-contract/4`. Owned paths: `src/ui/`, `tests/ui/`.
+Contract revision used: `obsunix-contract/5`. Owned paths: `src/ui/`, `tests/ui/`.
 
 ## What is here
 
@@ -95,7 +95,9 @@ Hooks and feeds the host supplies (all optional):
   before the layers under it. A new one is placed clear of the others and selected.
 * **System audio.** Off until captured; then it has the same volume, meter and mute as the microphone.
 * **Chat and accounts** appear only when the host passes `StudioHooks::accounts`: a *Chat* tab in the
-  broadcast card and a dialog that signs in (device code) and then changes the title. A typed client
+  broadcast card and a dialog that signs in (device code) and then changes the title.
+  For YouTube the controller also keeps the *YouTube account* destination and holds *Start broadcast* until
+  the broadcast exists (`src/platform/accounts/README.md`). A typed client
   secret is drawn only as bullets. `open_uri` is only ever given an `https` address.
 * **Unavailable window.** The loop never blocks on drawing (swap interval 0, `wl_surface.frame` pacing), so an
   occluded window keeps pumping the core and simply stops painting.

@@ -1,9 +1,9 @@
 // Sign-in (OAuth device flow), stream information and chat for Twitch and
-// YouTube. Each platform has its own thread, where all of its state lives, so a
+// YouTube, and setting up YouTube broadcasts. Each platform has its own thread, where all of its state lives, so a
 // slow platform never holds up the other or the caller. Twitch chat has one more
 // thread to sit on its socket.
 //
-// Tokens never appear in a snapshot, a message or a log.
+// Tokens and stream keys never appear in a snapshot, a message or a log.
 
 #include <algorithm>
 #include <array>
@@ -11,6 +11,7 @@
 #include <cctype>
 #include <condition_variable>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -40,6 +41,9 @@ constexpr std::size_t kAuthorBytes = 80, kMessageBytes = 500;
 // Reading YouTube chat costs 5 of the 10,000 units a project gets per day.
 constexpr std::int64_t kYouTubeFastestPollMs = 10'000;
 constexpr int kYouTubeWaitForBroadcast = 30;  // seconds
+// The reusable stream the studio's broadcasts are bound to, found by its name.
+constexpr char kYouTubeStreamName[] = "OBSUnix";
+constexpr char kYouTubeDefaultTitle[] = "Live stream";
 
 std::string encode(const std::string& text) {
   std::string out;
@@ -97,6 +101,19 @@ std::string said(const HttpResponse& r) {
   return text.empty() ? "error " + std::to_string(r.status) : text;
 }
 
+std::string privacy_value(Visibility v) { return lowered(visibility_name(v)); }
+
+// The time `ahead` from now as RFC 3339 in UTC.
+std::string utc_time(std::chrono::seconds ahead) {
+  const std::time_t at =
+      std::chrono::system_clock::to_time_t(std::chrono::system_clock::now() + ahead);
+  std::tm parts{};
+  gmtime_r(&at, &parts);
+  std::array<char, 32> text{};
+  const auto size = std::strftime(text.data(), text.size(), "%Y-%m-%dT%H:%M:%SZ", &parts);
+  return {text.data(), size};
+}
+
 // A thread that runs jobs one at a time, each no earlier than asked.
 class Worker {
  public:
@@ -149,10 +166,16 @@ struct Broadcast {
   bool live = false;
 };
 
+struct LiveStream {
+  std::string id;
+  StreamIngest ingest;
+};
+
 // Everything a platform's thread owns.
 struct Session {
   std::string client_id, client_secret, access, refresh;
   std::string user_id, login;
+  std::string live_chat_id;  // of the broadcast prepared to go live
   std::jthread chat;  // Twitch's socket reader
   int chat_refusals = 0;
 };
@@ -286,6 +309,31 @@ class Service final : public Accounts {
     });
   }
 
+  void set_visibility(Visibility visibility) override {
+    update(Platform::YouTube, [visibility](AccountState& a) { a.visibility = visibility; });
+    worker(Platform::YouTube)->post([this](std::stop_token) { save_config(); });
+  }
+
+  void prepare_live(bool go_live) override {
+    constexpr auto p = Platform::YouTube;
+    const auto generation = auth_[platform_index(p)].load();
+    const auto chat = chat_[platform_index(p)].load();
+    update_snapshot([&](AccountsSnapshot& all) {
+      AccountState& a = all.accounts[platform_index(p)];
+      a.live = LiveSetup::Preparing;
+      a.live_note.clear();
+      ingest_.reset();
+    });
+    worker(p)->post([this, go_live, generation, chat](std::stop_token stop) {
+      prepare(go_live, generation, chat, stop);
+    });
+  }
+
+  std::optional<StreamIngest> ingest() const override {
+    std::lock_guard lock(mutex_);
+    return ingest_;
+  }
+
  private:
   // ---- plumbing ----
   std::unique_ptr<Worker>& worker(Platform p) { return workers_[platform_index(p)]; }
@@ -319,7 +367,7 @@ class Service final : public Accounts {
     update_snapshot([&](AccountsSnapshot& s) { change(s.accounts[platform_index(p)]); });
   }
 
-  // ---- the configuration file: client ids only, no secrets ----
+  // ---- the configuration file: no secrets ----
   void load_config() {
     if (deps_.config_file.empty()) return;
     std::ifstream in(deps_.config_file);
@@ -329,7 +377,18 @@ class Service final : public Accounts {
       if (tab == std::string::npos) continue;
       const auto name = line.substr(0, tab);
       const auto value = line.substr(tab + 1);
+      if (name == secret_name(Platform::YouTube, "title")) {
+        live_title_ = clean_text(value, 400);
+        continue;
+      }
       if (!printable_token(value)) continue;
+      if (name == secret_name(Platform::YouTube, "visibility")) {
+        for (const auto v : kVisibilities) {
+          if (value == privacy_value(v)) {
+            state_.accounts[platform_index(Platform::YouTube)].visibility = v;
+          }
+        }
+      }
       for (auto p : kPlatforms) {
         if (name == secret_name(p, "client-id")) {
           session(p).client_id = value;
@@ -343,6 +402,7 @@ class Service final : public Accounts {
     if (deps_.config_file.empty()) return;
     std::lock_guard file_lock(file_mutex_);
     const auto ids = snapshot();
+    const auto title = live_title();
     std::error_code error;
     std::filesystem::create_directories(deps_.config_file.parent_path(), error);
     auto temporary = deps_.config_file;
@@ -353,6 +413,9 @@ class Service final : public Accounts {
         const auto& id = ids.account(p).client_id;
         if (!id.empty()) out << secret_name(p, "client-id") << '\t' << id << '\n';
       }
+      out << secret_name(Platform::YouTube, "visibility") << '\t'
+          << privacy_value(ids.account(Platform::YouTube).visibility) << '\n';
+      if (!title.empty()) out << secret_name(Platform::YouTube, "title") << '\t' << title << '\n';
       if (!out) return;
     }
     std::filesystem::permissions(temporary,
@@ -360,6 +423,11 @@ class Service final : public Accounts {
                                      std::filesystem::perms::owner_write,
                                  error);
     std::filesystem::rename(temporary, deps_.config_file, error);
+  }
+
+  std::string live_title() const {
+    std::lock_guard lock(mutex_);
+    return live_title_;
   }
 
   // ---- signing in ----
@@ -381,14 +449,18 @@ class Service final : public Accounts {
     s.refresh.clear();
     s.user_id.clear();
     s.login.clear();
+    s.live_chat_id.clear();
     if (deps_.secrets) deps_.secrets->erase(secret_name(p, "refresh-token"));
     update_snapshot([&](AccountsSnapshot& all) {
       AccountState& a = all.accounts[platform_index(p)];
       const std::string id = a.client_id;
       const bool secret = a.has_client_secret;
+      const Visibility visibility = a.visibility;
       a = {};
       a.client_id = id;
       a.has_client_secret = secret;
+      a.visibility = visibility;
+      if (p == Platform::YouTube) ingest_.reset();
       a.error = why;
       std::erase_if(all.chat, [p](const ChatMessage& m) { return m.platform == p; });
     });
@@ -640,11 +712,12 @@ class Service final : public Accounts {
     std::string why;
     const auto broadcast = find_broadcast(stop, why);
     if (!broadcast) return info_result(p, why, true);
+    const auto saved = live_title();
     update(p, [&](AccountState& a) {
-      a.title = broadcast->title;
+      a.title = broadcast->id.empty() ? saved : broadcast->title;
       a.info_busy = false;
       a.info_failed = false;
-      a.info_note = broadcast->id.empty() ? "No broadcast is set up on YouTube yet."
+      a.info_note = broadcast->id.empty() ? "A broadcast is created when you go live."
                     : broadcast->live     ? "Live on YouTube now."
                                           : "This is the next planned broadcast.";
     });
@@ -703,11 +776,17 @@ class Service final : public Accounts {
       });
       return info_result(p, "Updated on Twitch.", false);
     }
+    {
+      std::lock_guard lock(mutex_);
+      live_title_ = clean_text(title, 400);
+    }
+    save_config();
     std::string why;
     const auto broadcast = find_broadcast(stop, why);
     if (!broadcast) return info_result(p, why, true);
     if (broadcast->id.empty()) {
-      return info_result(p, "No broadcast is set up on YouTube yet.", true);
+      update(p, [&](AccountState& a) { a.title = title; });
+      return info_result(p, "Saved for your next broadcast.", false);
     }
     // An update of the snippet must repeat the planned start; what is left out
     // keeps its value.
@@ -722,6 +801,140 @@ class Service final : public Accounts {
     if (answer.status != 200) return info_result(p, "YouTube: " + said(answer), true);
     update(p, [&](AccountState& a) { a.title = title; });
     info_result(p, "Updated on YouTube.", false);
+  }
+
+  // ---- going live on YouTube ----
+  // The studio's own reusable stream, created the first time.
+  std::optional<LiveStream> find_stream(std::stop_token stop, std::string& why) {
+    const std::string base = std::string(kYouTubeApi) + "liveStreams?part=";
+    const auto listed = call(
+        Platform::YouTube,
+        {"GET", base + "id,snippet,cdn&mine=true&maxResults=50", {}, {}, {}}, stop);
+    if (listed.status != 200) {
+      why = "YouTube: " + said(listed);
+      return std::nullopt;
+    }
+    Json stream;
+    for (const auto& item : Json::parse(listed.body).at("items").items()) {
+      if (item.at("snippet").text("title") == kYouTubeStreamName) {
+        stream = item;
+        break;
+      }
+    }
+    if (!stream) {
+      const std::string body =
+          "{\"snippet\":{\"title\":" + json_string(kYouTubeStreamName) +
+          "},\"cdn\":{\"ingestionType\":\"rtmp\",\"resolution\":\"variable\","
+          "\"frameRate\":\"variable\"},\"contentDetails\":{\"isReusable\":true}}";
+      const auto made = call(
+          Platform::YouTube,
+          {"POST", base + "snippet,cdn,contentDetails", {}, "application/json", body}, stop);
+      if (made.status != 200) {
+        why = "YouTube: " + said(made);
+        return std::nullopt;
+      }
+      stream = Json::parse(made.body);
+    }
+    const Json info = stream.at("cdn").at("ingestionInfo");
+    LiveStream out{stream.text("id"),
+                   {info.text("rtmpsIngestionAddress"), info.text("streamName")}};
+    if (out.id.empty() || !out.ingest.endpoint.starts_with("rtmps://") ||
+        !printable_token(out.ingest.endpoint) || !printable_token(out.ingest.key)) {
+      why = "YouTube did not say where to send the stream.";
+      return std::nullopt;
+    }
+    return out;
+  }
+
+  // Leaves a broadcast bound to `stream`: the one already live, one prepared
+  // earlier with the same choices, or a new one. A broadcast bound to another
+  // stream, such as one scheduled by hand, is never touched.
+  bool ready_broadcast(const std::string& stream, std::stop_token stop, std::string& why) {
+    Session& s = session(Platform::YouTube);
+    const std::string title = live_title();
+    const std::string privacy =
+        privacy_value(snapshot().account(Platform::YouTube).visibility);
+    const std::string base = std::string(kYouTubeApi) + "liveBroadcasts";
+    for (const bool live : {true, false}) {
+      const auto answer = call(Platform::YouTube,
+                               {"GET",
+                                base + "?part=id,snippet,status,contentDetails&maxResults=50" +
+                                    "&broadcastStatus=" + (live ? "active" : "upcoming"),
+                                {}, {}, {}},
+                               stop);
+      if (answer.status != 200) {
+        why = "YouTube: " + said(answer);
+        return false;
+      }
+      for (const auto& item : Json::parse(answer.body).at("items").items()) {
+        const Json details = item.at("contentDetails");
+        if (details.text("boundStreamId") != stream) continue;
+        const Json snippet = item.at("snippet");
+        const bool same = details.at("enableAutoStart").boolean() &&
+                          item.at("status").text("privacyStatus") == privacy &&
+                          (title.empty() || snippet.text("title") == title);
+        if (!live && !same) continue;
+        s.live_chat_id = snippet.text("liveChatId");
+        return true;
+      }
+    }
+    const std::string body =
+        "{\"snippet\":{\"title\":" + json_string(title.empty() ? kYouTubeDefaultTitle : title) +
+        ",\"scheduledStartTime\":" + json_string(utc_time(std::chrono::seconds(60))) +
+        "},\"status\":{\"privacyStatus\":" + json_string(privacy) +
+        ",\"selfDeclaredMadeForKids\":false},\"contentDetails\":{\"enableAutoStart\":true,"
+        "\"enableAutoStop\":true,\"monitorStream\":{\"enableMonitorStream\":false}}}";
+    const auto made = call(Platform::YouTube,
+                           {"POST", base + "?part=snippet,status,contentDetails", {},
+                            "application/json", body},
+                           stop);
+    if (made.status != 200) {
+      why = "YouTube: " + said(made);
+      return false;
+    }
+    const Json broadcast = Json::parse(made.body);
+    const auto bound = call(Platform::YouTube,
+                            {"POST",
+                             base + "/bind?part=id&id=" + encode(broadcast.text("id")) +
+                                 "&streamId=" + encode(stream),
+                             {}, "application/json", {}},
+                            stop);
+    if (bound.status != 200) {
+      why = "YouTube: " + said(bound);
+      return false;
+    }
+    s.live_chat_id = broadcast.at("snippet").text("liveChatId");
+    return true;
+  }
+
+  void prepare(bool go_live, std::uint64_t generation, std::uint64_t chat, std::stop_token stop) {
+    constexpr auto p = Platform::YouTube;
+    if (!current(p, generation)) return;
+    const auto failed = [this](const std::string& why) {
+      update(p, [&](AccountState& a) {
+        a.live = LiveSetup::Failed;
+        a.live_note = why;
+      });
+    };
+    Session& s = session(p);
+    if (s.access.empty()) return failed("Sign in to YouTube first.");
+    std::string why;
+    const auto stream = find_stream(stop, why);
+    if (!stream) return failed(why);
+    if (go_live && !ready_broadcast(stream->id, stop, why)) return failed(why);
+    if (!current(p, generation)) return;
+    update_snapshot([&](AccountsSnapshot& all) {
+      all.accounts[platform_index(p)].live = LiveSetup::Ready;
+      ingest_ = stream->ingest;
+    });
+    // Unless the chat was switched while this was under way.
+    auto expected = chat;
+    if (!go_live || !chat_[platform_index(p)].compare_exchange_strong(expected, chat + 1)) return;
+    update(p, [](AccountState& a) {
+      a.chat = ChatLink::Connecting;
+      a.chat_note.clear();
+    });
+    poll_youtube_chat(chat + 1, {}, {}, stop);
   }
 
   // ---- chat ----
@@ -849,6 +1062,9 @@ class Service final : public Accounts {
           },
           delay);
     };
+    Session& s = session(p);
+    // A prepared broadcast has its chat before it is live.
+    if (chat_id.empty()) chat_id = s.live_chat_id;
     if (chat_id.empty()) {
       std::string why;
       const auto broadcast = find_broadcast(stop, why);
@@ -874,7 +1090,17 @@ class Service final : public Accounts {
         return chat_state(p, generation, ChatLink::Off,
                           "Today's YouTube quota of your application is used up.");
       }
+      if (reason == "liveChatDisabled") {
+        return chat_state(p, generation, ChatLink::Off, "This broadcast has its chat turned off.");
+      }
       chat_state(p, generation, ChatLink::Connecting, "YouTube: " + said(answer));
+      if (chat_id == s.live_chat_id) {
+        // It may only not be open yet.
+        if (reason != "liveChatEnded" && reason != "liveChatNotFound") {
+          return again(chat_id, page, seconds_of(kYouTubeFastestPollMs / 1000));
+        }
+        s.live_chat_id.clear();
+      }
       // A chat that ended or went away is looked up again.
       const bool gone = answer.status == 403 || answer.status == 404;
       return again(gone ? std::string() : chat_id, gone ? std::string() : page,
@@ -912,6 +1138,7 @@ class Service final : public Accounts {
     }
     add_messages(std::move(messages));
     if (!json.text("offlineAt").empty()) {
+      s.live_chat_id.clear();
       return chat_state(p, generation, ChatLink::Off, "The YouTube broadcast has ended.");
     }
     chat_state(p, generation, ChatLink::Connected, {});
@@ -925,6 +1152,8 @@ class Service final : public Accounts {
   mutable std::mutex mutex_;
   AccountsSnapshot state_;
   std::uint64_t sequence_ = 0;  // under mutex_
+  std::string live_title_;               // under mutex_
+  std::optional<StreamIngest> ingest_;   // under mutex_
 
   std::mutex wake_mutex_;
   std::function<void()> wake_;

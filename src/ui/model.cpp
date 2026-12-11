@@ -497,6 +497,11 @@ DestinationCounts count_destinations(const Snapshot& snap) {
   return n;
 }
 
+bool youtube_signed_in(const LocalUi& ui) {
+  return ui.accounts &&
+         ui.accounts->account(Platform::YouTube).sign_in == SignInState::SignedIn;
+}
+
 void build_broadcast(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   auto& b = v.broadcast;
   for (const auto& d : snap.destinations) b.rows.push_back(build_destination_row(snap, d, ui));
@@ -533,9 +538,20 @@ void build_broadcast(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
                               return d.enabled && scene_visibility(snap, d.canvas).any();
                             })) {
       b.hint = "Needs an available video source";
+    } else if (const auto* youtube = youtube_destination(snap);
+               youtube && youtube->enabled && youtube_signed_in(ui)) {
+      const auto who = ui.accounts->account(Platform::YouTube).visibility;
+      b.hint = std::string("YouTube goes live as ") +
+               (who == Visibility::Public     ? "public"
+                : who == Visibility::Unlisted ? "unlisted"
+                                              : "private");
     }
   }
   if (ui.pending.broadcast) b.action.enabled = false;
+  if (ui.preparing_live) {
+    b.hint = "Setting up your YouTube broadcast\xE2\x80\xA6";
+    if (!snap.broadcasting) b.action = {"Cancel", true, true, false, Tone::Neutral};
+  }
 }
 
 void build_session(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -752,7 +768,7 @@ void build_chat(const LocalUi& ui, StudioView& v) {
   v.chat = std::move(out);
 }
 
-void build_accounts_dialog(const LocalUi& ui, StudioView& v) {
+void build_accounts_dialog(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   if (!ui.accounts || !ui.accounts_dialog) return;
   const AccountsDialog& d = *ui.accounts_dialog;
   const AccountState& a = ui.accounts->account(d.platform);
@@ -788,7 +804,8 @@ void build_accounts_dialog(const LocalUi& ui, StudioView& v) {
                           : "In Google Cloud, enable the YouTube Data API and create an OAuth "
                             "client for TVs and limited input devices.";
       if (!a.error.empty()) out.hint_tone = Tone::Warn;
-      out.primary = Button{"Sign in", ready, false, false, Tone::Accent};
+      out.primary = Button{twitch ? "Sign in" : "Sign in with Google", ready, false, false,
+                           Tone::Accent};
       out.primary_action = Action::SignIn;
       break;
     }
@@ -817,6 +834,14 @@ void build_accounts_dialog(const LocalUi& ui, StudioView& v) {
       if (twitch) out.category = field_view("Category", d.category, "Leave empty to keep it");
       out.hint = a.info_note;
       out.hint_tone = a.info_failed ? Tone::Warn : Tone::Neutral;
+      if (!twitch) {
+        out.visibility = a.visibility;
+        if (!youtube_destination(snap)) {
+          const bool busy = a.live == LiveSetup::Preparing;
+          out.add_destination =
+              Button{"Add YouTube destination", !busy, busy, false, Tone::Neutral};
+        }
+      }
       out.primary = Button{"Update", !d.title.text.empty() && !a.info_busy, a.info_busy, false,
                            Tone::Accent};
       out.primary_action = Action::UpdateStreamInfo;
@@ -1016,6 +1041,13 @@ std::string default_scene_name(const Snapshot& snap, const ScenePrompt& prompt) 
   }
 }
 
+const DestinationState* youtube_destination(const Snapshot& snapshot) {
+  for (const auto& d : snapshot.destinations) {
+    if (d.name == kYouTubeDestination) return &d;
+  }
+  return nullptr;
+}
+
 std::string default_destination_name(const Snapshot& snap) {
   const auto taken = [&](const string& name) {
     return std::any_of(snap.destinations.begin(), snap.destinations.end(),
@@ -1053,7 +1085,7 @@ StudioView build_view(const Snapshot& snap, const LocalUi& ui) {
   if (!v.dialog && !v.editor) build_prompt(snap, ui, v);
   if (!v.dialog && !v.editor && !v.prompt) build_overlay_editor(ui, v);
   if (!v.dialog && !v.preflight && !v.editor && !v.prompt && !v.overlay_editor) {
-    build_accounts_dialog(ui, v);
+    build_accounts_dialog(snap, ui, v);
   }
   if (!v.dialog && !v.preflight && !v.editor && !v.prompt && !v.overlay_editor && !v.video_dialog &&
       !v.accounts_dialog) {
@@ -1113,6 +1145,12 @@ std::vector<ControlId> focus_order(const StudioView& v) {
     add(control(Action::FieldClientSecret), d.client_secret.has_value());
     add(control(Action::FieldStreamTitle), d.title.has_value());
     add(control(Action::FieldStreamCategory), d.category.has_value());
+    for (const auto who : kVisibilities) {
+      add(control(Action::ChooseVisibility, static_cast<std::int64_t>(who)),
+          d.visibility.has_value());
+    }
+    add(control(Action::AddAccountDestination),
+        d.add_destination && d.add_destination->enabled);
     add(control(d.secondary_action), d.secondary && d.secondary->enabled);
     add(control(Action::CloseAccounts));
     add(control(d.primary_action), d.primary && d.primary->enabled);

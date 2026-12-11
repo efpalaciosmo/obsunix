@@ -1,8 +1,8 @@
 #pragma once
 
 // Platform accounts: signing in to Twitch and YouTube, the title of the stream,
-// and reading its chat. Separate from the core: nothing here affects what is
-// captured or sent. Plain values and an interface; the networking lives in
+// reading its chat, and setting up a YouTube broadcast. Separate from the core:
+// the studio is what hands a platform's stream key to a destination. Plain values and an interface; the networking lives in
 // src/platform/accounts.
 
 #include <array>
@@ -31,6 +31,23 @@ enum class SignInState : std::uint8_t {
 
 enum class ChatLink : std::uint8_t { Off, Connecting, Connected };
 
+// Who can watch a YouTube broadcast the studio creates.
+enum class Visibility : std::uint8_t { Public, Unlisted, Private };
+inline constexpr std::array<Visibility, 3> kVisibilities{Visibility::Public, Visibility::Unlisted,
+                                                         Visibility::Private};
+constexpr const char* visibility_name(Visibility v) {
+  return v == Visibility::Public ? "Public" : v == Visibility::Unlisted ? "Unlisted" : "Private";
+}
+
+// Where Accounts::prepare_live stands.
+enum class LiveSetup : std::uint8_t { Idle, Preparing, Ready, Failed };
+
+// Where to send a stream. The key is a secret, so it is not part of a snapshot.
+struct StreamIngest {
+  std::string endpoint;  // rtmps://
+  std::string key;
+};
+
 struct AccountState {
   SignInState sign_in = SignInState::SignedOut;
   std::string client_id;          // the registered application, as configured
@@ -47,6 +64,10 @@ struct AccountState {
   bool info_failed = false;
   ChatLink chat = ChatLink::Off;
   std::string chat_note;  // why there is no chat yet, or why it stopped
+  // YouTube only.
+  Visibility visibility = Visibility::Unlisted;  // of the next broadcast
+  LiveSetup live = LiveSetup::Idle;
+  std::string live_note;  // why preparing failed
 
   bool operator==(const AccountState&) const = default;
 };
@@ -96,6 +117,15 @@ class Accounts {
   // `category` is a Twitch category name; empty leaves it unchanged.
   virtual void set_stream_info(Platform platform, std::string title, std::string category) = 0;
   virtual void set_chat(Platform platform, bool on) = 0;
+
+  // YouTube only. Kept between runs.
+  virtual void set_visibility(Visibility visibility) = 0;
+  // Gets the YouTube stream to send to, creating one the first time. With
+  // `go_live` it also has a broadcast ready that starts when video arrives and
+  // ends when it stops, and turns the chat on. The outcome shows in
+  // AccountState::live; ingest() has a value once it is Ready.
+  virtual void prepare_live(bool go_live) = 0;
+  virtual std::optional<StreamIngest> ingest() const = 0;
 };
 
 // Where tokens and client secrets are kept. Calls may block (a keyring can ask

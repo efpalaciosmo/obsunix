@@ -801,6 +801,77 @@ OBSUNIX_TEST(signing_in_sends_the_credentials_and_never_shows_the_secret) {
   CHECK_EQ(opened[0], std::string("https://www.google.com/device"));
 }
 
+OBSUNIX_TEST(a_google_sign_in_adds_the_destination_and_goes_live_once_youtube_is_ready) {
+  obsunix::testing::FakeAccounts accounts;
+  StudioHooks hooks;
+  hooks.accounts = &accounts;
+  StudioRig rig(std::move(hooks));
+  rig.pump();
+  rig.share_screen();
+  auto& youtube = accounts.account(Platform::YouTube);
+  const auto answer = [&] {
+    accounts.publish();
+    rig.ctl.poll_accounts();
+    rig.pump();
+  };
+
+  rig.click(control(Action::BroadcastTab, std::int64_t{1}));
+  rig.click(control(Action::OpenAccounts));
+  rig.click(control(Action::AccountsPlatform, Platform::YouTube));
+  rig.click(control(Action::FieldClientId));
+  rig.type("my-client");
+  rig.click(control(Action::FieldClientSecret));
+  rig.type("s3cret");
+  rig.click(control(Action::SignIn));
+  youtube.sign_in = SignInState::SignedIn;
+  youtube.user_name = "My Channel";
+  answer();
+  CHECK_EQ(accounts.calls.back(), std::string("YouTube prepare stream"));
+
+  accounts.stream = StreamIngest{"rtmps://a.rtmps.youtube.com/live2", "abcd-1234"};
+  youtube.live = LiveSetup::Ready;
+  answer();
+  REQUIRE_EQ(rig.ctl.snapshot().destinations.size(), std::size_t{1});
+  CHECK_EQ(rig.ctl.snapshot().destinations[0].name, std::string(kYouTubeDestination));
+  CHECK(rig.ctl.snapshot().destinations[0].destination.key_set);
+
+  rig.click(control(Action::ChooseVisibility, static_cast<std::int64_t>(Visibility::Public)));
+  CHECK_EQ(accounts.calls.back(), std::string("YouTube visibility Public"));
+  rig.click(control(Action::CloseAccounts));
+  rig.click(control(Action::BroadcastTab, std::int64_t{0}));
+  CHECK_EQ(rig.ctl.view().broadcast.hint, std::string("YouTube goes live as public"));
+
+  const auto go_live = [&] {
+    rig.click(control(Action::ToggleBroadcast));
+    if (rig.ctl.view().preflight) rig.click(control(Action::ConfirmGoLive));
+    rig.pump();
+  };
+  // Nothing is sent until YouTube has the broadcast.
+  go_live();
+  CHECK_EQ(accounts.calls.back(), std::string("YouTube prepare live"));
+  CHECK(!rig.ctl.snapshot().broadcasting);
+  CHECK_EQ(rig.ctl.view().broadcast.action.label, std::string("Cancel"));
+  youtube.live = LiveSetup::Failed;
+  youtube.live_note = "YouTube: live streaming is not enabled.";
+  answer();
+  CHECK(!rig.ctl.snapshot().broadcasting);
+  REQUIRE(rig.ctl.view().notice.has_value());
+  CHECK(rig.ctl.view().notice->text.find("not enabled") != std::string::npos);
+
+  // Cancelled: a late answer starts nothing.
+  go_live();
+  rig.click(control(Action::ToggleBroadcast));
+  youtube.live = LiveSetup::Ready;
+  answer();
+  CHECK(!rig.ctl.snapshot().broadcasting);
+
+  go_live();
+  youtube.live = LiveSetup::Ready;
+  answer();
+  CHECK(rig.ctl.snapshot().broadcasting);
+  CHECK(rig.ctl.view().chat->open);
+}
+
 OBSUNIX_TEST(a_signed_in_account_edits_the_title_and_turns_its_chat_on) {
   obsunix::testing::FakeAccounts accounts;
   auto& twitch = accounts.account(Platform::Twitch);

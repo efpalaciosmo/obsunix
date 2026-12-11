@@ -1,6 +1,6 @@
 # P7 — Application integration
 
-Composition root and entry point. Contract revision used: `obsunix-contract/4`.
+Composition root and entry point. Contract revision used: `obsunix-contract/5`.
 
 ## Integrated now
 
@@ -77,5 +77,6 @@ Run `packaging/flatpak/build.sh` and `tests/packaging/check.sh` for the installe
 10. Play something, capture system audio, and record while speaking: both are heard, each slider and mute acts on its own, and headphones or a second output can be chosen.
 11. Add a text (with accents and an emoji) and a PNG logo with transparency. Move and resize them on both canvases, record, and compare the file with the preview. Close and reopen: they are still there.
 12. With your own application credentials, sign in to Twitch and YouTube, change a title and see it on the platform, and read both chats during a private or test broadcast. Delete a message from the platform and see it leave the studio. Close and reopen: still signed in. Sign out.
+13. Sign in with Google: the **YouTube account** destination appears. Leave the visibility at Unlisted and select **Start broadcast**: the broadcast goes live in YouTube Studio without touching it, a message written there shows in the Chat tab, and stopping ends it.
 
 These desktop steps require a person at the picker and an authorized recording folder. Use a synthetic stream key with the controlled endpoint.
