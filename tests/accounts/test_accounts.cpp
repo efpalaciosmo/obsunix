@@ -416,7 +416,8 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
       }
       return {200, R"({"items":[{"id":"b1","snippet":{"title":"Friday night","liveChatId":"chat1"},)"
                    R"("status":{"privacyStatus":")" + *broadcast +
-                   R"("},"contentDetails":{"boundStreamId":"s1","enableAutoStart":true}}]})"};
+                   R"("},"contentDetails":{"boundStreamId":"s1","enableAutoStart":true,)"
+                   R"("latencyPreference":"ultraLow"}}]})"};
     }
     if (has(r.url, "liveChat/messages")) {
       return {200, R"({"items":[],"pollingIntervalMillis":60000})"};
@@ -460,6 +461,8 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
   CHECK(has(created[0].body, R"("title":"Friday night")"));
   CHECK(has(created[0].body, R"("privacyStatus":"public")"));
   CHECK(has(created[0].body, R"("enableAutoStart":true)"));
+  // Without this YouTube uses normal latency: viewers some 15 s behind.
+  CHECK(has(created[0].body, R"("latencyPreference":"ultraLow")"));
   CHECK(has(studio.http->to("liveBroadcasts/bind").at(0).url, "id=b1&streamId=s1"));
   CHECK(has(studio.http->to("liveChat/messages").at(0).url, "liveChatId=chat1"));
   // The stream was created once and then reused.

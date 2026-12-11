@@ -32,7 +32,9 @@ Facebook is not supported: its live and comment APIs require app review.
    for kids*). It starts when video arrives and ends when it stops. The Chat tab opens with the chat
    already on. If YouTube refuses, nothing starts and the reason is shown.
 
-- A broadcast already live, or created earlier with the same title and visibility and never
+- Broadcasts are created with **ultra-low latency** (viewers usually under 5 s behind, with less
+  buffer against a bad connection). Left unset, YouTube uses normal latency.
+- A broadcast already live, or created earlier with the same title, visibility and latency and never
   started, is reused. Broadcasts bound to other streams (scheduled by hand) are left alone.
 - The destination is recognized by its name. Renamed, it is an ordinary destination.
 - If the connection stays down long enough for YouTube to end the broadcast, stop and start again:

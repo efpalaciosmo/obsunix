@@ -44,6 +44,9 @@ constexpr int kYouTubeWaitForBroadcast = 30;  // seconds
 // The reusable stream the studio's broadcasts are bound to, found by its name.
 constexpr char kYouTubeStreamName[] = "OBSUnix";
 constexpr char kYouTubeDefaultTitle[] = "Live stream";
+// Left out, YouTube picks normal latency, which puts viewers some 15 s behind.
+// "ultraLow" allows no captions and nothing above 1080p; the studio sends neither.
+constexpr char kYouTubeLatency[] = "ultraLow";
 
 std::string encode(const std::string& text) {
   std::string out;
@@ -871,6 +874,7 @@ class Service final : public Accounts {
         if (details.text("boundStreamId") != stream) continue;
         const Json snippet = item.at("snippet");
         const bool same = details.at("enableAutoStart").boolean() &&
+                          details.text("latencyPreference") == kYouTubeLatency &&
                           item.at("status").text("privacyStatus") == privacy &&
                           (title.empty() || snippet.text("title") == title);
         if (!live && !same) continue;
@@ -883,7 +887,8 @@ class Service final : public Accounts {
         ",\"scheduledStartTime\":" + json_string(utc_time(std::chrono::seconds(60))) +
         "},\"status\":{\"privacyStatus\":" + json_string(privacy) +
         ",\"selfDeclaredMadeForKids\":false},\"contentDetails\":{\"enableAutoStart\":true,"
-        "\"enableAutoStop\":true,\"monitorStream\":{\"enableMonitorStream\":false}}}";
+        "\"enableAutoStop\":true,\"latencyPreference\":" + json_string(kYouTubeLatency) +
+        ",\"monitorStream\":{\"enableMonitorStream\":false}}}";
     const auto made = call(Platform::YouTube,
                            {"POST", base + "?part=snippet,status,contentDetails", {},
                             "application/json", body},
