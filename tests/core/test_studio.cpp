@@ -90,6 +90,7 @@ OBSUNIX_TEST(invalid_layers_are_rejected) {
   const auto before = studio.state().scene;
   const auto id = before.active;
   studio.client.issue(SetLayer{id, CanvasId::Horizontal, SourceSlot::Microphone, {}, true});
+  studio.client.issue(SetLayer{id, CanvasId::Horizontal, SourceSlot::SystemAudio, {}, true});
   studio.client.issue(SetLayer{id, CanvasId::Horizontal, SourceSlot::Screen, {2.0f, 0, 1, 1}, true});
   studio.client.issue(SetLayer{id, CanvasId::Horizontal, SourceSlot::Screen, {0, 0, 0, 1}, true});
   CHECK_EQ(studio.state().scene, before);
@@ -220,4 +221,65 @@ OBSUNIX_TEST(a_saved_key_is_restored_without_replacing_a_typed_one) {
   studio.client.issue(RestoreStreamKey{id, "too-late"});
   CHECK_EQ(studio.core.stream_key(id), "from-the-store");
   CHECK_EQ(studio.state(), studio.core.snapshot());
+}
+
+OBSUNIX_TEST(system_audio_is_its_own_source_with_its_own_volume) {
+  FakeBackends fakes;
+  fakes.system_audio.mode = FakeCapture::Mode::Succeed;
+  Core core(fakes.adapters(), fakes.clock);
+  HeadlessClient client(core);
+  client.issue(SelectSource{SourceSlot::SystemAudio, std::string("default")});
+  client.issue(SetSystemGain{0.5f});
+  client.issue(SetSystemMuted{true});
+  client.issue(SetSystemGain{9.0f});  // out of range
+  CHECK_EQ(client.state().source(SourceSlot::SystemAudio).status, SourceStatus::Active);
+  CHECK_EQ(client.state().source(SourceSlot::Microphone).status, SourceStatus::Disabled);
+  CHECK_EQ(client.state().scene.system_audio, (MicSettings{0.5f, true}));
+  CHECK_EQ(client.state().scene.mic, MicSettings{});
+}
+
+OBSUNIX_TEST(a_host_without_system_audio_reports_it_unavailable) {
+  FakeBackends fakes;
+  Core core(CoreAdapters{fakes.screen, fakes.camera, fakes.microphone, fakes.recording,
+                         fakes.streaming},
+            fakes.clock);
+  HeadlessClient client(core);
+  client.issue(SelectSource{SourceSlot::SystemAudio, std::string("default")});
+  CHECK_EQ(client.state().source(SourceSlot::SystemAudio).status, SourceStatus::Failed);
+  CHECK_EQ(client.state().source(SourceSlot::SystemAudio).reason->kind, ErrorKind::Unavailable);
+}
+
+OBSUNIX_TEST(overlays_belong_to_their_scene_and_are_placed_per_canvas) {
+  Studio studio;
+  const auto first = studio.state().scene.active;
+  studio.client.issue(AddOverlay{first, OverlayKind::Text, "Starting soon"});
+  const auto overlay = studio.state().scene.find(first)->overlays.at(0).id;
+  studio.client.issue(DuplicateScene{first, "On air"});
+  const auto second = studio.state().scene.active;
+  studio.client.issue(UpdateOverlay{second, overlay, "Live", TextColor::Orange, false});
+  studio.client.issue(SetOverlayBox{second, CanvasId::Vertical, overlay, {0, 0, 0.5f, 0.1f}, false});
+  studio.client.issue(SetLayout{Layout::CameraOnly});  // a preset keeps overlays
+
+  const Overlay& changed = *studio.state().scene.find(second)->overlay(overlay);
+  CHECK_EQ(changed.content, std::string("Live"));
+  CHECK(!changed.box(CanvasId::Vertical).visible);
+  CHECK_EQ(changed.box(CanvasId::Horizontal),
+           default_overlay_box(OverlayKind::Text, CanvasId::Horizontal));
+  CHECK_EQ(studio.state().scene.find(first)->overlay(overlay)->content,
+           std::string("Starting soon"));
+
+  const auto before = studio.state().scene;
+  studio.client.issue(AddOverlay{second, OverlayKind::Text, "   "});
+  studio.client.issue(AddOverlay{second, OverlayKind::Text, "two\nlines"});
+  studio.client.issue(SetOverlayBox{second, CanvasId::Vertical, overlay, {2, 0, 1, 1}, true});
+  studio.client.issue(RemoveOverlay{second, OverlayId{999}});
+  CHECK_EQ(studio.state().scene, before);
+
+  for (std::size_t i = 0; i < kMaxOverlays; ++i) {
+    studio.client.issue(AddOverlay{second, OverlayKind::Text, "x"});
+  }
+  CHECK_EQ(studio.state().scene.find(second)->overlays.size(), kMaxOverlays);
+  studio.client.issue(RemoveOverlay{second, overlay});
+  CHECK(!studio.state().scene.find(second)->overlay(overlay));
+  CHECK(studio.state().scene.find(first)->overlay(overlay) != nullptr);
 }

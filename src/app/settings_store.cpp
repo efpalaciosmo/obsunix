@@ -72,10 +72,10 @@ SavedSettings load_settings(const std::filesystem::path& file) {
       }
       v.resolution = *found;
       out.video = v;
-    } else if (f[0] == "mic" && f.size() == 3) {
+    } else if ((f[0] == "mic" || f[0] == "system-audio") && f.size() == 3) {
       float gain = 1.0f;
       if (!number(f[1], gain) || !(gain >= 0.0f && gain <= MicSettings::kMaxGain)) continue;
-      out.mic = {gain, f[2] == "muted"};
+      (f[0] == "mic" ? out.mic : out.system_audio) = MicSettings{gain, f[2] == "muted"};
     } else if (f[0] == "recording" && f.size() == 2) {
       out.recording_folder = std::string(f[1]);
     } else if (f[0] == "destination" && f.size() == 6) {
@@ -104,10 +104,15 @@ bool save_settings(const std::filesystem::path& file, const SavedSettings& s) {
     out << kHeader << '\n'
         << "video\t" << to_string(s.video.resolution) << '\t' << std::to_string(s.video.fps) << '\t'
         << std::to_string(s.video.bitrate_kbps) << '\n';
-    std::array<char, 32> gain{};
-    const auto end = std::to_chars(gain.data(), gain.data() + gain.size(), s.mic.gain).ptr;
-    out << "mic\t" << std::string_view(gain.data(), end) << '\t'
-        << (s.mic.muted ? "muted" : "on") << '\n';
+    const auto audio = [&out](const char* name, const MicSettings& settings) {
+      std::array<char, 32> gain{};
+      const auto end =
+          std::to_chars(gain.data(), gain.data() + gain.size(), settings.gain).ptr;
+      out << name << '\t' << std::string_view(gain.data(), end) << '\t'
+          << (settings.muted ? "muted" : "on") << '\n';
+    };
+    audio("mic", s.mic);
+    audio("system-audio", s.system_audio);
     if (!s.recording_folder.empty()) {
       out << "recording\t" << one_field(s.recording_folder.string()) << '\n';
     }
@@ -141,6 +146,10 @@ void SettingsStore::restore(const std::filesystem::path& default_folder) {
   if (saved.video != VideoSettings{}) core_.submit(SetVideoSettings{saved.video});
   if (saved.mic.gain != MicSettings{}.gain) core_.submit(SetMicGain{saved.mic.gain});
   if (saved.mic.muted) core_.submit(SetMicMuted{true});
+  if (saved.system_audio.gain != MicSettings{}.gain) {
+    core_.submit(SetSystemGain{saved.system_audio.gain});
+  }
+  if (saved.system_audio.muted) core_.submit(SetSystemMuted{true});
   const auto& folder = saved.recording_folder.empty() ? default_folder : saved.recording_folder;
   if (!folder.empty()) core_.submit(SetRecordingLocation{folder});
   const std::size_t before = core_.snapshot().destinations.size();
@@ -168,6 +177,7 @@ void SettingsStore::restore(const std::filesystem::path& default_folder) {
 void SettingsStore::on_snapshot(const Snapshot& snapshot) {
   current_.video = snapshot.video;
   current_.mic = snapshot.scene.mic;
+  current_.system_audio = snapshot.scene.system_audio;
   current_.recording_folder = snapshot.recording.location;
   sync_destinations(snapshot.destinations);
   write();
@@ -178,6 +188,7 @@ void SettingsStore::on_update(const Update& update) {
     current_.video = video->settings;
   } else if (const auto* scene = std::get_if<SceneChanged>(&update.event)) {
     current_.mic = scene->state.mic;  // write() skips changes that are not saved here
+    current_.system_audio = scene->state.system_audio;
   } else if (const auto* recording = std::get_if<RecordingChanged>(&update.event)) {
     current_.recording_folder = recording->state.location;
   } else if (const auto* destinations = std::get_if<DestinationsChanged>(&update.event)) {

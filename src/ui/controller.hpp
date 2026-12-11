@@ -56,6 +56,17 @@ struct StudioHooks {
   // the desktop integration (portal OpenURI in a sandbox) belongs to the host.
   std::function<void(const std::filesystem::path& folder)> open_folder;
   std::function<void()> choose_recording_folder;
+  // Asks for an image file; the answer arrives through image_chosen().
+  std::function<void()> choose_image;
+  // Takes an image chosen for an overlay and returns the path to keep, which is
+  // normally a private copy. Empty: not a usable PNG or JPEG. Unset: the path
+  // is used as it is.
+  std::function<std::filesystem::path(const std::filesystem::path& file)> import_image;
+  // Platform sign-in, stream title and chat. Null: the studio shows none of it.
+  // Must outlive the controller.
+  Accounts* accounts = nullptr;
+  // Shows a web page in the user's browser.
+  std::function<void(const std::string& url)> open_uri;
   // false: the recording folder is chosen, not typed (a sandboxed build).
   bool typed_location = true;
   // The host keeps stream keys between runs; the editor says so.
@@ -93,7 +104,13 @@ class StudioController final : public StateObserver {
   static constexpr MediaTime kSilentAfter = std::chrono::seconds(3);
   // Completes a chooser request on the studio thread. Empty path means canceled.
   void recording_folder_chosen(std::filesystem::path folder, std::string error = {});
+  // Completes choose_image on the studio thread. Empty path means canceled.
+  void image_chosen(std::filesystem::path file, std::string error = {});
+  // Takes in what the accounts have to say. Call it when they wake the host.
+  // Returns true if the view changed.
+  bool poll_accounts();
   void set_mic_level(std::optional<float> level);
+  void set_system_level(std::optional<float> level);
   void set_preview_drops(std::uint64_t drops);
   // Advances time-driven text (elapsed counters). Returns true if the view changed.
   bool tick();
@@ -123,6 +140,7 @@ class StudioController final : public StateObserver {
     SceneId scene;
     CanvasId canvas = CanvasId::Horizontal;
     SourceSlot slot = SourceSlot::Screen;
+    OverlayId overlay;  // set: dragging an overlay, and `slot` is unused
     Handle handle = Handle::Move;
     float x = 0, y = 0;  // where it started
     LayerRect origin;
@@ -142,8 +160,11 @@ class StudioController final : public StateObserver {
   FieldState* focused_field();
   void sync_fields(const Snapshot& next);
   void follow_lists(const Snapshot& next);
+  // The volume of the microphone or the system audio (`slot`).
+  float gain_of(SourceSlot slot) const;
+  void send_gain(SourceSlot slot, float gain);
   void set_gain_from_x(float x, bool final);
-  void step_gain(float delta);
+  void step_gain(SourceSlot slot, float delta);
   void start_recording();
   void start_broadcast();
   bool mic_silent() const;
@@ -157,6 +178,28 @@ class StudioController final : public StateObserver {
   std::optional<std::array<Layer, 2>> shown_layers(CanvasId canvas) const;
   // The layer of the active scene including what has not been confirmed yet.
   std::optional<LayerEdit> current_layer(CanvasId canvas, SourceSlot slot) const;
+  // The same for an overlay, and for whatever is chosen on the edited canvas.
+  std::optional<LayerEdit> current_overlay(CanvasId canvas, OverlayId overlay) const;
+  std::optional<LayerEdit> current_selection() const;
+  void select(const LayerEdit& subject);
+
+  struct Grab {
+    SourceSlot slot = SourceSlot::Screen;
+    OverlayId overlay;
+    Handle handle = Handle::Move;
+  };
+  // What a press at (x, y) on a canvas drawn at `area` would take hold of.
+  std::optional<Grab> grab_at(CanvasId canvas, const Rect& area, float x, float y) const;
+
+  // ---- accounts ----
+  void open_accounts(Platform platform);
+  void sync_accounts_dialog();
+  void accounts_action(ControlId id);
+
+  // ---- overlays ----
+  void open_overlay_editor(OverlayId id, OverlayKind kind);
+  void save_overlay();
+
   void edit_layer(const LayerEdit& edit);
   void flush_layer();
   void nudge_layer(const KeyEvent& event);

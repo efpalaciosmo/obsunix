@@ -2,7 +2,7 @@
 
 Composition of the horizontal and vertical canvases, timing, previews, and
 software H.264/AAC encoding behind the core's `VideoSink`, `AudioSink`, and
-`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/3`. No
+`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/4`. No
 public header under `include/obsunix/` was changed.
 
 ## Entry points
@@ -104,6 +104,17 @@ core.subscribe(binder);
   is reported the same way. A video encoder error names its canvas in the message and silences that canvas's
   sinks only; an audio error silences all of them. They get no more packets until all of them have left and
   attach again.
+
+### System audio and overlays
+
+- **Mix.** Microphone and system audio have their own timelines, volume and mute; each output block
+  is their sum, clamped to full scale. There is no limiter or ducking.
+- **Overlays** are drawn above the video layers, bottom first, with premultiplied alpha. The
+  `OverlayRasterizer` draws each one once per content, style and box size, on the thread that calls
+  `set_scene()` or `set_video()`; the media thread only blends. `overlay_raster.cpp` sets text with
+  Pango (one line, sized to its box, JetBrainsMono Nerd Font or fontconfig's substitute) and reads
+  PNG through cairo and JPEG through libjpeg-turbo, in process, refusing files over 64 MB, 16384
+  pixels a side or 40 megapixels. Animated images show nothing but their first frame.
 
 ## Selected plugins and formats
 

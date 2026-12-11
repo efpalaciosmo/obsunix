@@ -48,7 +48,7 @@ class RecordingSink final : public VideoSink, public AudioSink {
     std::lock_guard l(mu_);
     video_.push_back({slot, s, f.pts});
   }
-  void on_audio_block(SessionId s, const AudioBlock& b) override {
+  void on_audio_block(SourceSlot, SessionId s, const AudioBlock& b) override {
     std::lock_guard l(mu_);
     audio_.push_back({s, b});
   }

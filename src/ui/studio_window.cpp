@@ -28,6 +28,7 @@
 #include <set>
 
 #include "fractional-scale-v1-client-protocol.h"
+#include "xdg-foreign-unstable-v2-client-protocol.h"
 #include "frame.hpp"
 #ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
 #include "folder_portal.hpp"
@@ -130,6 +131,10 @@ class Window {
   void loop();
   int poll_timeout_ms() const;
 
+  // The host's holder, or one only the window's own dialogs read.
+  ParentWindow& parent() { return config_.parent_window ? *config_.parent_window : own_parent_; }
+  ParentWindow own_parent_;
+
   Core& core_;
   const Clock& clock_;
   PreviewMailbox& mailbox_;
@@ -156,6 +161,9 @@ class Window {
   xdg_toplevel* toplevel_ = nullptr;
   wp_viewport* viewport_ = nullptr;
   wp_fractional_scale_v1* fractional_ = nullptr;
+  // Lets portal dialogs name this window as their parent.
+  zxdg_exporter_v2* exporter_ = nullptr;
+  zxdg_exported_v2* exported_ = nullptr;
   wl_egl_window* egl_window_ = nullptr;
   wl_callback* frame_cb_ = nullptr;
   std::vector<std::pair<wl_output*, int>> outputs_;
@@ -193,6 +201,7 @@ class Window {
   int wake_fd_ = -1;
 #ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
   std::optional<FolderPortal> folder_portal_;
+  std::optional<FolderPortal> image_portal_;
 #endif
   Size logical_{0, 0};
   float scale_ = 1.0f;
@@ -330,6 +339,11 @@ struct Callbacks {
   }
   static constexpr wp_fractional_scale_v1_listener fractional{frac_preferred};
 
+  static void exported_handle(void* d, zxdg_exported_v2*, const char* handle) {
+    self(d)->parent().set(std::string("wayland:") + handle);
+  }
+  static constexpr zxdg_exported_v2_listener exported{exported_handle};
+
   static void frame_done(void* d, wl_callback* cb, uint32_t) {
     wl_callback_destroy(cb);
     auto* w = self(d);
@@ -381,6 +395,8 @@ void Window::on_global(wl_registry* r, uint32_t name, const char* interface, uin
   } else if (i == wp_fractional_scale_manager_v1_interface.name) {
     fractional_manager_ = static_cast<wp_fractional_scale_manager_v1*>(
         wl_registry_bind(r, name, &wp_fractional_scale_manager_v1_interface, 1));
+  } else if (i == zxdg_exporter_v2_interface.name) {
+    exporter_ = static_cast<zxdg_exporter_v2*>(wl_registry_bind(r, name, &zxdg_exporter_v2_interface, 1));
   } else if (i == wl_output_interface.name) {
     auto* out = static_cast<wl_output*>(wl_registry_bind(r, name, &wl_output_interface, std::min<uint32_t>(version, 4)));
     outputs_.emplace_back(out, 1);
@@ -449,6 +465,10 @@ void Window::create_surface() {
   if (fractional_manager_ && viewport_) {
     fractional_ = wp_fractional_scale_manager_v1_get_fractional_scale(fractional_manager_, surface_);
     wp_fractional_scale_v1_add_listener(fractional_, &Callbacks::fractional, this);
+  }
+  if (exporter_) {
+    exported_ = zxdg_exporter_v2_export_toplevel(exporter_, surface_);
+    zxdg_exported_v2_add_listener(exported_, &Callbacks::exported, this);
   }
   wl_surface_commit(surface_);
 }
@@ -749,8 +769,12 @@ int Window::poll_timeout_ms() const {
   if (repeat_key_ && repeat_due_ < wake) wake = repeat_due_;
   // While there is a picture on screen, look for new preview frames at ~60 Hz.
   for (const CanvasId canvas : kAllCanvases) {
-    if (ctl_ && pictures_[canvas_index(canvas)].frame &&
-        scene_visibility(ctl_->snapshot(), canvas).any()) {
+    if (!ctl_ || !pictures_[canvas_index(canvas)].frame) continue;
+    const Scene* scene = ctl_->snapshot().scene.active_scene();
+    const bool overlaid =
+        scene && std::any_of(scene->overlays.begin(), scene->overlays.end(),
+                             [&](const Overlay& o) { return o.box(canvas).visible; });
+    if (overlaid || scene_visibility(ctl_->snapshot(), canvas).any()) {
       wake = std::min(wake, now + std::chrono::milliseconds(8));
     }
   }
@@ -799,7 +823,13 @@ void Window::loop() {
         ctl_->recording_folder_chosen(std::move(result->path), std::move(result->error));
       }
     }
+    if (image_portal_) {
+      if (auto result = image_portal_->take()) {
+        ctl_->image_chosen(std::move(result->path), std::move(result->error));
+      }
+    }
 #endif
+    ctl_->poll_accounts();
     core_.pump();
     ctl_->settle();
     if (EndSignals::take()) {
@@ -816,12 +846,18 @@ void Window::loop() {
       next_tick_ = now + std::chrono::seconds(1);
       ctl_->tick();
       if (config_.mic_level) ctl_->set_mic_level(config_.mic_level());
+      if (config_.system_level) ctl_->set_system_level(config_.system_level());
       ctl_->set_preview_drops(mailbox_.dropped() +
                               (config_.vertical_preview ? config_.vertical_preview->dropped() : 0));
     }
     const auto& mic = ctl_->snapshot().source(SourceSlot::Microphone);
     if (config_.mic_level && mic.status == SourceStatus::Active && !ctl_->snapshot().scene.mic.muted) {
       ctl_->set_mic_level(config_.mic_level());
+    }
+    const auto& system = ctl_->snapshot().source(SourceSlot::SystemAudio);
+    if (config_.system_level && system.status == SourceStatus::Active &&
+        !ctl_->snapshot().scene.system_audio.muted) {
+      ctl_->set_system_level(config_.system_level());
     }
     for (const CanvasId canvas : kAllCanvases) {
       PreviewMailbox* source = canvas == CanvasId::Horizontal ? &mailbox_ : config_.vertical_preview;
@@ -862,13 +898,23 @@ StudioExit Window::run() {
 #ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
   if (!hooks.choose_recording_folder) {
     folder_portal_.emplace();
-    hooks.choose_recording_folder = [this, wake] { folder_portal_->start(wake); };
+    hooks.choose_recording_folder = [this, wake] { folder_portal_->start(wake, parent().get()); };
+  }
+  if (!hooks.choose_image) {
+    image_portal_.emplace();
+    hooks.choose_image = [this, wake] {
+      image_portal_->start(wake, parent().get(), PortalPick::Image);
+    };
   }
 #endif
   ctl_ = std::make_unique<StudioController>([this](Command c) { return core_.submit(std::move(c)); }, clock_,
                                             std::move(hooks));
   subscription_ = core_.subscribe(*ctl_);
   core_.set_wake_handler(wake);
+  if (config_.hooks.accounts) {
+    config_.hooks.accounts->set_wake(wake);
+    ctl_->poll_accounts();
+  }
 
   create_surface();
   // Wait for the first configure so the window has a size before the context
@@ -911,6 +957,13 @@ void Window::teardown() {
   selection_ = nullptr;
   if (fractional_) wp_fractional_scale_v1_destroy(fractional_);
   fractional_ = nullptr;
+  // Nothing may wake a loop that is gone.
+  if (config_.hooks.accounts) config_.hooks.accounts->set_wake({});
+  parent().set({});
+  if (exported_) zxdg_exported_v2_destroy(exported_);
+  exported_ = nullptr;
+  if (exporter_) zxdg_exporter_v2_destroy(exporter_);
+  exporter_ = nullptr;
   if (viewport_) wp_viewport_destroy(viewport_);
   viewport_ = nullptr;
   if (toplevel_) xdg_toplevel_destroy(toplevel_);
@@ -935,6 +988,7 @@ void Window::teardown() {
   pointer_ = nullptr;
 #ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
   folder_portal_.reset();
+  image_portal_.reset();
 #endif
   if (wake_fd_ >= 0) close(wake_fd_);
   wake_fd_ = -1;

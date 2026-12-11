@@ -39,7 +39,19 @@ void init_pipewire_once() {
 bool in_sandbox() { return std::filesystem::exists("/.flatpak-info"); }
 
 const char* media_class_for(SourceSlot slot) {
-  return slot == SourceSlot::Camera ? "Video/Source" : "Audio/Source";
+  if (slot == SourceSlot::Camera) return "Video/Source";
+  // System audio is captured from an output's monitor.
+  return slot == SourceSlot::SystemAudio ? "Audio/Sink" : "Audio/Source";
+}
+
+const char* default_label_for(SourceSlot slot) {
+  if (slot == SourceSlot::Camera) return "Default camera";
+  return slot == SourceSlot::SystemAudio ? "Default output" : "Default microphone";
+}
+
+std::string noun_for(SourceSlot slot) {
+  if (slot == SourceSlot::Camera) return "The camera";
+  return slot == SourceSlot::SystemAudio ? "The system audio" : "The microphone";
 }
 
 // ---- device directory ----------------------------------------------------------
@@ -264,7 +276,9 @@ class Capture final : public DeviceStream {
       return;
     }
 
-    loop_ = pw_thread_loop_new(slot_ == SourceSlot::Camera ? "obsunix-camera" : "obsunix-mic",
+    loop_ = pw_thread_loop_new(slot_ == SourceSlot::Camera        ? "obsunix-camera"
+                               : slot_ == SourceSlot::SystemAudio ? "obsunix-system"
+                                                                  : "obsunix-mic",
                                nullptr);
     if (!loop_) return abort_connect(fd, "Could not create the PipeWire thread loop");
     context_ = pw_context_new(pw_thread_loop_get_loop(loop_), nullptr, 0);
@@ -293,12 +307,19 @@ class Capture final : public DeviceStream {
     pw_properties* props = pw_properties_new(
         PW_KEY_MEDIA_TYPE, video ? "Video" : "Audio", PW_KEY_MEDIA_CATEGORY, "Capture",
         PW_KEY_MEDIA_ROLE, video ? "Camera" : "Production", nullptr);
+    if (slot_ == SourceSlot::SystemAudio) {
+      pw_properties_set(props, PW_KEY_STREAM_CAPTURE_SINK, "true");
+    }
     if (device_id_ != kDefaultDevice) {
       // An explicit choice is not silently replaced by another device.
       pw_properties_set(props, PW_KEY_TARGET_OBJECT, device_id_.c_str());
       pw_properties_set(props, PW_KEY_NODE_DONT_RECONNECT, "true");
     }
-    stream_ = pw_stream_new(core_, video ? "obsunix-camera" : "obsunix-microphone", props);
+    stream_ = pw_stream_new(core_,
+                            video                               ? "obsunix-camera"
+                            : slot_ == SourceSlot::SystemAudio ? "obsunix-system-audio"
+                                                               : "obsunix-microphone",
+                            props);
     if (!stream_) {
       pw_thread_loop_unlock(loop_);
       return end({ErrorKind::Unavailable, "Could not create a PipeWire stream"});
@@ -394,15 +415,12 @@ class Capture final : public DeviceStream {
     switch (state) {
       case PW_STREAM_STATE_ERROR:
         self->end({self->announced_ ? ErrorKind::InputLost : ErrorKind::Unavailable,
-                   std::string(self->slot_ == SourceSlot::Camera ? "The camera" : "The microphone") +
-                       " stopped working" + (error ? std::string(": ") + error : "")});
+                   noun_for(self->slot_) + " stopped working" + (error ? std::string(": ") + error : "")});
         break;
       case PW_STREAM_STATE_UNCONNECTED:
         // After streaming started: the device went away.
         if (self->announced_) {
-          self->end({ErrorKind::InputLost,
-                     self->slot_ == SourceSlot::Camera ? "The camera was disconnected"
-                                                       : "The microphone was disconnected"});
+          self->end({ErrorKind::InputLost, noun_for(self->slot_) + " was disconnected"});
         }
         break;
       case PW_STREAM_STATE_STREAMING:
@@ -418,7 +436,7 @@ class Capture final : public DeviceStream {
 
     std::uint8_t storage[512];
     spa_pod_builder b = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
-    if (self->slot_ == SourceSlot::Microphone) {
+    if (self->slot_ != SourceSlot::Camera) {
       spa_audio_info_raw info{};
       if (spa_format_audio_raw_parse(param, &info) < 0 || info.format != SPA_AUDIO_FORMAT_F32 ||
           info.channels != kAudioChannels) {
@@ -468,7 +486,7 @@ class Capture final : public DeviceStream {
   static void on_process(void* data) {
     auto* self = static_cast<Capture*>(data);
     if (self->stopping_) return;
-    if (self->slot_ == SourceSlot::Microphone) {
+    if (self->slot_ != SourceSlot::Camera) {
       // Audio is never skipped: deliver every queued block, oldest first.
       while (pw_buffer* buffer = pw_stream_dequeue_buffer(self->stream_)) {
         self->deliver_audio(buffer->buffer);
@@ -642,8 +660,7 @@ class Backend final : public DeviceBackend {
         camera_access_(std::make_shared<std::atomic<bool>>(false)) {}
 
   std::vector<DeviceInfo> list() override {
-    const char* default_label =
-        slot_ == SourceSlot::Camera ? "Default camera" : "Default microphone";
+    const char* default_label = default_label_for(slot_);
     std::vector<DeviceInfo> out;
     if (auto* dir = directory()) {
       auto nodes = dir->list();
@@ -661,7 +678,7 @@ class Backend final : public DeviceBackend {
 
   std::shared_ptr<DeviceStream> open(const std::string& device_id,
                                      std::weak_ptr<DeviceListener> listener) override {
-    std::string label = slot_ == SourceSlot::Camera ? "Default camera" : "Default microphone";
+    std::string label = default_label_for(slot_);
     if (device_id != kDefaultDevice) {
       label = device_id;
       std::lock_guard lock(mu_);
@@ -717,6 +734,10 @@ class Backend final : public DeviceBackend {
 
 std::shared_ptr<DeviceBackend> make_pipewire_microphone_backend(const Clock& clock) {
   return std::make_shared<Backend>(SourceSlot::Microphone, clock, nullptr);
+}
+
+std::shared_ptr<DeviceBackend> make_pipewire_system_audio_backend(const Clock& clock) {
+  return std::make_shared<Backend>(SourceSlot::SystemAudio, clock, nullptr);
 }
 
 std::shared_ptr<DeviceBackend> make_pipewire_camera_backend(const Clock& clock,

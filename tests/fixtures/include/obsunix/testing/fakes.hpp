@@ -183,8 +183,11 @@ struct FakeBackends {
   FakeCapture microphone;
   FakeRecording recording;
   FakeStreaming streaming;
+  FakeCapture system_audio;
 
-  CoreAdapters adapters() { return {screen, camera, microphone, recording, streaming}; }
+  CoreAdapters adapters() {
+    return {screen, camera, microphone, recording, streaming, &system_audio};
+  }
 };
 
 }  // namespace obsunix::testing

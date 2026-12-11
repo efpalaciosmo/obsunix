@@ -247,3 +247,26 @@ OBSUNIX_TEST(compose_ignores_frames_whose_planes_do_not_fit_their_storage) {
   VideoFrame empty;
   CHECK(!is_valid_frame(empty));
 }
+
+OBSUNIX_TEST(an_overlay_is_blended_above_the_sources_and_clipped_to_the_canvas) {
+  // 40x20 pixels of white at half opacity, premultiplied.
+  std::vector<std::byte> bytes(40 * 20 * 4, std::byte{128});
+  VideoFrame picture;
+  picture.width = 40;
+  picture.height = 20;
+  picture.planes[0] = {0, 160};
+  picture.storage = std::make_shared<const MemoryFrameStorage>(std::move(bytes));
+
+  const VideoFrame screen = solid(320, 180, kRed);
+  auto plan = plan_canvas(kCanvas, preset(Layout::ScreenOnly), Size{320, 180}, std::nullopt);
+  place_overlay(plan, kCanvas, {0.25f, 0.5f, 0.5f, 0.25f}, picture);  // box 160x45 at (80, 90)
+  place_overlay(plan, kCanvas, {-0.0625f, 0.0f, 0.125f, 0.125f}, picture);  // half off the left
+  REQUIRE_EQ(plan.size(), std::size_t{3});
+  CHECK(plan[1].destination == (Rect{140, 102, 40, 20}));
+
+  const auto out = Compositor(320, 180).compose(plan, &screen, nullptr, MediaTime{});
+  CHECK(is_color(pixel(out, 150, 110), 0xFF8080));
+  CHECK(is_color(pixel(out, 139, 110), kRed));
+  CHECK(is_color(pixel(out, 5, 12), 0xFF8080));
+  CHECK_EQ(pixel(out, 150, 110)[3], 255);
+}

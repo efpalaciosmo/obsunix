@@ -5,7 +5,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
 
 #include "obsunix/adapters.hpp"
 #include "obsunix/media.hpp"
@@ -28,6 +30,7 @@ BackendSupport backend_support() noexcept;
 // affects sources selected afterwards.
 std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(
     VideoSink* sink, const Clock& clock,
-    std::shared_ptr<const std::atomic<std::uint32_t>> max_fps = {});
+    std::shared_ptr<const std::atomic<std::uint32_t>> max_fps = {},
+    std::function<std::string()> parent_window = {});
 
 }  // namespace obsunix::screencast

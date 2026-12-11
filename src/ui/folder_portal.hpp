@@ -14,9 +14,14 @@ struct FolderChoice {
   std::string error;
 };
 
+// What the desktop's file chooser is asked for.
+enum class PortalPick { RecordingFolder, Image };
+
 class FolderPortal {
  public:
-  void start(std::function<void()> wake);
+  // `parent_window` places the dialog over the studio; may be empty.
+  void start(std::function<void()> wake, std::string parent_window = {},
+             PortalPick pick = PortalPick::RecordingFolder);
   std::optional<FolderChoice> take();
 
  private:

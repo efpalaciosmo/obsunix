@@ -17,6 +17,16 @@ if is_variable('obsunix_media_dep')
   app_args += '-DOBSUNIX_APP_HAVE_MEDIA'
 endif
 
+if is_variable('obsunix_overlay_dep')
+  app_deps += obsunix_overlay_dep
+  app_args += '-DOBSUNIX_APP_HAVE_OVERLAYS'
+endif
+
+if is_variable('obsunix_accounts_dep')
+  app_deps += obsunix_accounts_dep
+  app_args += '-DOBSUNIX_APP_HAVE_ACCOUNTS'
+endif
+
 if is_variable('obsunix_recording_dep')
   app_deps += obsunix_recording_dep
   app_args += '-DOBSUNIX_APP_HAVE_RECORDING'
@@ -46,6 +56,7 @@ obsunix_app_lib = static_library(
   'bootstrap.cpp',
   'composition.cpp',
   'output_guard.cpp',
+  'overlay_images.cpp',
   'scene_store.cpp',
   'secret_keys.cpp',
   'settings_store.cpp',

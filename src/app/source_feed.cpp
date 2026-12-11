@@ -11,8 +11,8 @@ void SourceFeed::on_video_frame(SourceSlot slot, SessionId session, const VideoF
   if (video_) video_->on_video_frame(slot, session, frame);
 }
 
-void SourceFeed::on_audio_block(SessionId session, const AudioBlock& block) {
-  if (audio_) audio_->on_audio_block(session, block);
+void SourceFeed::on_audio_block(SourceSlot slot, SessionId session, const AudioBlock& block) {
+  if (audio_) audio_->on_audio_block(slot, session, block);
 }
 
 void SourceFeed::on_snapshot(const Snapshot& snapshot) {

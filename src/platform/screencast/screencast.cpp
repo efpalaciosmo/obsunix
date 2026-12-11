@@ -52,9 +52,11 @@ BackendSupport backend_support() noexcept {
 
 std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(
     VideoSink* sink, const Clock& clock,
-    std::shared_ptr<const std::atomic<std::uint32_t>> max_fps) {
+    std::shared_ptr<const std::atomic<std::uint32_t>> max_fps,
+    std::function<std::string()> parent_window) {
   ScreenCastDeps deps;
   deps.sink = sink;
+  deps.parent_window = std::move(parent_window);
 #ifdef OBSUNIX_SCREENCAST_HAVE_GDBUS
   deps.portal = make_gdbus_portal_client();
 #else

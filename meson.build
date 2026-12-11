@@ -31,12 +31,14 @@ subdir('tests/fixtures')
 optional_components = [
   'src/platform/screencast',   # P1
   'src/platform/devices',      # P2
+  'src/platform/accounts',     # sign-in and chat
   'src/media',                 # P3
   'src/outputs/recording',     # P4
   'src/outputs/streaming',     # P5
   'src/ui',                    # P6
   'tests/screencast',
   'tests/devices',
+  'tests/accounts',
   'tests/media',
   'tests/recording',
   'tests/streaming',

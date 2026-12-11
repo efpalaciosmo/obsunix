@@ -11,7 +11,9 @@ namespace {
 
 bool is_field(Action a) {
   return a == Action::EditLocation || a == Action::FieldSceneName ||
-         a == Action::FieldDestinationName || a == Action::FieldEndpoint || a == Action::FieldKey;
+         a == Action::FieldDestinationName || a == Action::FieldEndpoint || a == Action::FieldKey ||
+         a == Action::FieldOverlay || a == Action::FieldClientId || a == Action::FieldClientSecret ||
+         a == Action::FieldStreamTitle || a == Action::FieldStreamCategory;
 }
 constexpr float kGainStep = 0.05f;
 constexpr float kNudge = 0.01f;      // of the canvas, per arrow press
@@ -35,8 +37,13 @@ StudioController::StudioController(SubmitFn submit, const Clock& clock, StudioHo
     : submit_(std::move(submit)), clock_(clock), hooks_(std::move(hooks)) {
   ui_.can_open_folder = static_cast<bool>(hooks_.open_folder);
   ui_.can_choose_recording_folder = static_cast<bool>(hooks_.choose_recording_folder);
+  ui_.can_choose_image = static_cast<bool>(hooks_.choose_image);
   ui_.typed_location = hooks_.typed_location;
   ui_.keys_saved = hooks_.keys_saved;
+  ui_.can_open_uri = static_cast<bool>(hooks_.open_uri);
+  if (hooks_.accounts) {
+    ui_.accounts = std::make_shared<const AccountsSnapshot>(hooks_.accounts->snapshot());
+  }
 }
 
 // ---------------------------------------------------------------- state ----
@@ -68,11 +75,31 @@ void StudioController::follow_lists(const Snapshot& next) {
       if (next.scene.scenes[i].id == next.scene.active) ui_.scene_anchor = i;
     }
   }
-  if (switched) cancel_drag();
+  if (switched) {
+    cancel_drag();
+    ui_.overlay.reset();
+    ui_.overlay_anchor = 0;
+  } else if (const Scene* now = next.scene.active_scene()) {
+    // A new overlay is chosen, so it can be placed right away.
+    const Scene* before = snapshot_.scene.find(now->id);
+    if (before && now->overlays.size() > before->overlays.size()) {
+      ui_.overlay = now->overlays.back().id;
+      ui_.overlay_anchor = 0;  // rows are listed top first
+    }
+  }
+  if (ui_.overlay_editor) {
+    const Scene* scene = next.scene.find(ui_.overlay_editor->scene);
+    if (!scene || (ui_.overlay_editor->id && !scene->overlay(ui_.overlay_editor->id))) {
+      ui_.overlay_editor.reset();
+    }
+  }
   if (next.destinations.size() > snapshot_.destinations.size()) {
     ui_.destination_anchor = next.destinations.size() - 1;
   }
-  if (ui_.layer_edit && !next.scene.find(ui_.layer_edit->scene)) {
+  const Scene* edited = ui_.layer_edit ? next.scene.find(ui_.layer_edit->scene) : nullptr;
+  if (ui_.layer_edit && (!edited || (ui_.layer_edit->overlay &&
+                                     !edited->overlay(ui_.layer_edit->overlay)))) {
+    cancel_drag();
     ui_.layer_edit.reset();
     sent_layer_.reset();
   }
@@ -165,6 +192,22 @@ void StudioController::recording_folder_chosen(std::filesystem::path folder, std
   mark();
 }
 
+void StudioController::image_chosen(std::filesystem::path file, std::string error) {
+  if (!ui_.choosing_image) return;
+  ui_.choosing_image = false;
+  if (ui_.overlay_editor && ui_.overlay_editor->kind == OverlayKind::Image) {
+    if (!error.empty()) {
+      ui_.overlay_editor->error = std::move(error);
+    } else if (!file.empty()) {
+      ui_.overlay_editor->content = filled(file.string());
+      ui_.overlay_editor->content.dirty = true;
+      ui_.overlay_editor->error.clear();
+      focus_ = control(Action::SaveOverlay);
+    }
+  }
+  mark();
+}
+
 void StudioController::set_mic_level(std::optional<float> level) {
   if (level) level = std::clamp(*level, 0.0f, 1.0f);
   if (!level || *level > kSilentLevel) {
@@ -174,6 +217,14 @@ void StudioController::set_mic_level(std::optional<float> level) {
   }
   if (level != ui_.mic_level) {
     ui_.mic_level = level;
+    mark();
+  }
+}
+
+void StudioController::set_system_level(std::optional<float> level) {
+  if (level) level = std::clamp(*level, 0.0f, 1.0f);
+  if (level != ui_.system_level) {
+    ui_.system_level = level;
     mark();
   }
 }
@@ -236,6 +287,9 @@ void StudioController::open_prompt(ScenePrompt::Kind kind, SceneId scene) {
 void StudioController::close_modal(ControlId back_to) {
   ui_.prompt.reset();
   ui_.editor.reset();
+  ui_.overlay_editor.reset();
+  ui_.choosing_image = false;
+  ui_.accounts_dialog.reset();
   ui_.video_dialog = false;
   focus_ = back_to;
   mark();
@@ -280,7 +334,8 @@ std::optional<std::array<Layer, 2>> StudioController::shown_layers(CanvasId canv
   const Scene* scene = snapshot_.scene.active_scene();
   if (!scene) return std::nullopt;
   auto layers = scene->canvas(canvas).layers;
-  if (ui_.layer_edit && ui_.layer_edit->scene == scene->id && ui_.layer_edit->canvas == canvas) {
+  if (ui_.layer_edit && ui_.layer_edit->scene == scene->id && ui_.layer_edit->canvas == canvas &&
+      !ui_.layer_edit->overlay) {
     for (auto& layer : layers) {
       if (layer.slot == ui_.layer_edit->slot) layer.rect = ui_.layer_edit->rect;
     }
@@ -290,18 +345,74 @@ std::optional<std::array<Layer, 2>> StudioController::shown_layers(CanvasId canv
 
 std::optional<LayerEdit> StudioController::current_layer(CanvasId canvas, SourceSlot slot) const {
   const Scene* scene = snapshot_.scene.active_scene();
-  if (!scene || slot == SourceSlot::Microphone) return std::nullopt;
-  if (ui_.layer_edit && ui_.layer_edit->scene == scene->id && ui_.layer_edit->canvas == canvas &&
-      ui_.layer_edit->slot == slot) {
-    return ui_.layer_edit;
-  }
+  if (!scene || !has_picture(slot)) return std::nullopt;
   const auto& layer = scene->canvas(canvas).layer(slot);
-  return LayerEdit{scene->id, canvas, slot, layer.rect, layer.visible};
+  const LayerEdit confirmed{scene->id, canvas, slot, layer.rect, layer.visible, {}};
+  if (ui_.layer_edit && ui_.layer_edit->same_subject(confirmed)) return ui_.layer_edit;
+  return confirmed;
+}
+
+std::optional<LayerEdit> StudioController::current_overlay(CanvasId canvas, OverlayId id) const {
+  const Scene* scene = snapshot_.scene.active_scene();
+  const Overlay* overlay = scene ? scene->overlay(id) : nullptr;
+  if (!overlay) return std::nullopt;
+  const auto& box = overlay->box(canvas);
+  const LayerEdit confirmed{scene->id, canvas, SourceSlot::Screen, box.rect, box.visible, id};
+  if (ui_.layer_edit && ui_.layer_edit->same_subject(confirmed)) return ui_.layer_edit;
+  return confirmed;
+}
+
+std::optional<LayerEdit> StudioController::current_selection() const {
+  if (const auto overlay = selected_overlay(snapshot_, ui_)) {
+    return current_overlay(ui_.canvas, *overlay);
+  }
+  return current_layer(ui_.canvas, selected_layer(snapshot_, ui_));
+}
+
+void StudioController::select(const LayerEdit& subject) {
+  if (subject.overlay) {
+    ui_.overlay = subject.overlay;
+  } else {
+    ui_.overlay.reset();
+    ui_.layer = subject.slot;
+  }
+}
+
+std::optional<StudioController::Grab> StudioController::grab_at(CanvasId canvas, const Rect& area,
+                                                                float x, float y) const {
+  const Scene* scene = snapshot_.scene.active_scene();
+  const auto layers = shown_layers(canvas);
+  if (!scene || !layers) return std::nullopt;
+  // The corners of what is chosen come first, then overlays, then the sources.
+  std::optional<OverlayId> chosen;
+  std::optional<SourceSlot> chosen_layer;
+  if (canvas == ui_.canvas) {
+    chosen = selected_overlay(snapshot_, ui_);
+    if (!chosen) chosen_layer = selected_layer(snapshot_, ui_);
+  }
+  if (chosen) {
+    const auto box = current_overlay(canvas, *chosen);
+    if (box && box->visible) {
+      if (const auto corner = corner_at(area, box->rect, x, y)) {
+        return Grab{SourceSlot::Screen, *chosen, *corner};
+      }
+    }
+  }
+  const auto layer = layer_under(area, *layers, chosen_layer, x, y);
+  if (layer && layer->handle != Handle::Move) return Grab{layer->slot, {}, layer->handle};
+  for (auto it = scene->overlays.rbegin(); it != scene->overlays.rend(); ++it) {
+    const auto box = current_overlay(canvas, it->id);
+    if (box && box->visible && layer_box(area, box->rect).contains(x, y)) {
+      return Grab{SourceSlot::Screen, it->id, Handle::Move};
+    }
+  }
+  if (layer) return Grab{layer->slot, {}, layer->handle};
+  return std::nullopt;
 }
 
 void StudioController::edit_layer(const LayerEdit& edit) {
   const auto& old = ui_.layer_edit;
-  if (old && (old->scene != edit.scene || old->canvas != edit.canvas || old->slot != edit.slot)) {
+  if (old && !old->same_subject(edit)) {
     // Another layer: what is still unsent for the previous one goes out now.
     layer_in_flight_ = false;
     flush_layer();
@@ -318,14 +429,17 @@ void StudioController::flush_layer() {
   const auto& e = *ui_.layer_edit;
   sent_layer_ = e;
   layer_in_flight_ = true;
-  submit(SetLayer{e.scene, e.canvas, e.slot, e.rect, e.visible});
+  if (e.overlay) {
+    submit(SetOverlayBox{e.scene, e.canvas, e.overlay, e.rect, e.visible});
+  } else {
+    submit(SetLayer{e.scene, e.canvas, e.slot, e.rect, e.visible});
+  }
 }
 
 void StudioController::nudge_layer(const KeyEvent& e) {
-  const auto slot = selected_layer(snapshot_, ui_);
-  auto layer = current_layer(ui_.canvas, slot);
+  auto layer = current_selection();
   if (!layer) return;
-  ui_.layer = slot;
+  select(*layer);
   const float step = e.ctrl ? kBigNudge : kNudge;
   const float dx = e.key == Key::Left ? -step : e.key == Key::Right ? step : 0.0f;
   const float dy = e.key == Key::Up ? -step : e.key == Key::Down ? step : 0.0f;
@@ -342,7 +456,8 @@ void StudioController::drag_to(float x, float y) {
   const float px = x - drag_->x, py = y - drag_->y;
   if (!drag_->moved && std::max(std::fabs(px), std::fabs(py)) < kDragThreshold) return;
   drag_->moved = true;
-  auto layer = current_layer(drag_->canvas, drag_->slot);
+  auto layer = drag_->overlay ? current_overlay(drag_->canvas, drag_->overlay)
+                              : current_layer(drag_->canvas, drag_->slot);
   if (!layer || layer->scene != drag_->scene) return;
   const float dx = px / drag_->area.w, dy = py / drag_->area.h;
   const auto rect = drag_->handle == Handle::Move
@@ -359,6 +474,162 @@ void StudioController::cancel_drag() {
   if (!drag_) return;
   drag_.reset();
   awaiting_settle_ = true;  // the next settle() retires the shown geometry
+}
+
+// ------------------------------------------------------------ overlays ----
+
+void StudioController::open_overlay_editor(OverlayId id, OverlayKind kind) {
+  const Scene* scene = snapshot_.scene.active_scene();
+  if (!scene) return;
+  OverlayEditor editor;
+  editor.scene = scene->id;
+  editor.kind = kind;
+  if (id) {
+    const Overlay* overlay = scene->overlay(id);
+    if (!overlay) return;
+    editor.id = id;
+    editor.kind = overlay->kind;
+    editor.content = filled(overlay->content);
+    editor.color = overlay->color;
+    editor.backdrop = overlay->backdrop;
+  }
+  cancel_drag();
+  const bool browse = editor.kind == OverlayKind::Image && hooks_.choose_image;
+  ui_.overlay_editor = std::move(editor);
+  focus_ = control(browse ? Action::BrowseImage : Action::FieldOverlay);
+  mark();
+}
+
+void StudioController::save_overlay() {
+  if (!ui_.overlay_editor) return;
+  OverlayEditor& e = *ui_.overlay_editor;
+  std::string content = e.kind == OverlayKind::Text ? e.content.text : trimmed(e.content.text);
+  if (trimmed(content).empty()) return;
+  if (content.size() > kMaxOverlayText) {
+    e.error = e.kind == OverlayKind::Text ? "That text is too long." : "That path is too long.";
+    return mark();
+  }
+  const Scene* scene = snapshot_.scene.find(e.scene);
+  const Overlay* existing = scene && e.id ? scene->overlay(e.id) : nullptr;
+  if (e.kind == OverlayKind::Image && hooks_.import_image &&
+      (!existing || existing->content != content)) {
+    const auto kept = hooks_.import_image(content);
+    if (kept.empty()) {
+      e.error = "That file is not a PNG or JPEG picture that can be read.";
+      return mark();
+    }
+    content = kept.string();
+  }
+  const SceneId in = e.scene;
+  const OverlayId id = e.id;
+  const auto kind = e.kind;
+  const auto color = e.color;
+  const bool backdrop = e.backdrop;
+  close_modal(control(kind == OverlayKind::Text ? Action::AddTextOverlay : Action::AddImageOverlay));
+  ui_.pending.overlay_list = true;
+  if (id) {
+    focus_ = control(Action::EditOverlay, id);
+    submit(UpdateOverlay{in, id, std::move(content), color, backdrop});
+  } else {
+    submit(AddOverlay{in, kind, std::move(content), color, backdrop});
+  }
+}
+
+// ------------------------------------------------------------ accounts ----
+
+bool StudioController::poll_accounts() {
+  if (!hooks_.accounts) return false;
+  if (ui_.accounts && ui_.accounts->revision == hooks_.accounts->revision()) return false;
+  ui_.accounts = std::make_shared<const AccountsSnapshot>(hooks_.accounts->snapshot());
+  sync_accounts_dialog();
+  mark();
+  return true;
+}
+
+// Fields follow what the platform reports until the user types in them.
+void StudioController::sync_accounts_dialog() {
+  if (!ui_.accounts || !ui_.accounts_dialog) return;
+  AccountsDialog& d = *ui_.accounts_dialog;
+  const AccountState& a = ui_.accounts->account(d.platform);
+  const auto follow = [](FieldState& field, const std::string& value) {
+    if (!field.dirty && field.text != value) field = filled(value);
+  };
+  follow(d.client_id, a.client_id);
+  follow(d.title, a.title);
+  follow(d.category, a.category);
+}
+
+void StudioController::open_accounts(Platform platform) {
+  if (!ui_.accounts) return;
+  cancel_drag();
+  AccountsDialog dialog;
+  dialog.platform = platform;
+  ui_.accounts_dialog = std::move(dialog);
+  sync_accounts_dialog();
+  focus_ = control(Action::CloseAccounts);
+  if (ui_.accounts->account(platform).sign_in == SignInState::SignedIn) {
+    hooks_.accounts->refresh_info(platform);
+    poll_accounts();
+  }
+  mark();
+}
+
+void StudioController::accounts_action(ControlId id) {
+  if (!hooks_.accounts || !ui_.accounts) return;
+  switch (id.action) {
+    case Action::BroadcastTab:
+      ui_.chat_tab = id.arg != 0;
+      break;
+    case Action::ToggleChat: {
+      const auto platform = static_cast<Platform>(id.arg);
+      hooks_.accounts->set_chat(platform,
+                                ui_.accounts->account(platform).chat == ChatLink::Off);
+      break;
+    }
+    case Action::OpenAccounts: {
+      // Open on the platform that is in use, if only one is.
+      const bool youtube =
+          ui_.accounts->account(Platform::YouTube).sign_in == SignInState::SignedIn &&
+          ui_.accounts->account(Platform::Twitch).sign_in != SignInState::SignedIn;
+      open_accounts(youtube ? Platform::YouTube : Platform::Twitch);
+      break;
+    }
+    case Action::AccountsPlatform:
+      open_accounts(static_cast<Platform>(id.arg));
+      focus_ = id;
+      break;
+    case Action::CloseAccounts: close_modal(control(Action::OpenAccounts)); break;
+    default: {
+      if (!ui_.accounts_dialog) break;
+      AccountsDialog& d = *ui_.accounts_dialog;
+      const AccountState& a = ui_.accounts->account(d.platform);
+      if (id.action == Action::SignIn) {
+        hooks_.accounts->configure(d.platform, trimmed(d.client_id.text),
+                                   trimmed(d.client_secret.text));
+        hooks_.accounts->sign_in(d.platform);
+        d.client_secret = {};
+        focus_ = control(Action::CloseAccounts);
+      } else if (id.action == Action::CancelSignIn) {
+        hooks_.accounts->cancel_sign_in(d.platform);
+      } else if (id.action == Action::SignOut) {
+        hooks_.accounts->sign_out(d.platform);
+        d.title = {};
+        d.category = {};
+      } else if (id.action == Action::OpenVerification) {
+        if (hooks_.open_uri && a.verification_url.starts_with("https://")) {
+          hooks_.open_uri(a.verification_url);
+        }
+      } else if (id.action == Action::UpdateStreamInfo) {
+        // An unchanged category is not looked up again.
+        const std::string category = trimmed(d.category.text);
+        hooks_.accounts->set_stream_info(d.platform, trimmed(d.title.text),
+                                         category == a.category ? std::string() : category);
+      }
+      break;
+    }
+  }
+  poll_accounts();
+  mark();
 }
 
 // -------------------------------------------------------- destinations ----
@@ -467,23 +738,100 @@ void StudioController::activate(ControlId id) {
     }
 
     case Action::EditCanvas: set_canvas(canvas_of()); break;
-    case Action::Canvas:
-      // From the keyboard: choose the other layer of this canvas.
+    case Action::Canvas: {
+      // From the keyboard: choose what comes next on this canvas.
       set_canvas(canvas_of());
-      ui_.layer = selected_layer(snapshot_, ui_) == SourceSlot::Screen ? SourceSlot::Camera
-                                                                       : SourceSlot::Screen;
+      const Scene* scene = snapshot_.scene.active_scene();
+      if (!scene) break;
+      const auto chosen = selected_overlay(snapshot_, ui_);
+      if (chosen) {
+        std::size_t next = 0;
+        while (next < scene->overlays.size() && scene->overlays[next].id != *chosen) ++next;
+        if (++next < scene->overlays.size()) {
+          ui_.overlay = scene->overlays[next].id;
+        } else {
+          ui_.overlay.reset();
+          ui_.layer = SourceSlot::Screen;
+        }
+      } else if (selected_layer(snapshot_, ui_) == SourceSlot::Screen) {
+        ui_.layer = SourceSlot::Camera;
+      } else if (!scene->overlays.empty()) {
+        ui_.overlay = scene->overlays.front().id;
+      } else {
+        ui_.layer = SourceSlot::Screen;
+      }
       mark();
       break;
+    }
     case Action::SelectLayer:
+      ui_.overlay.reset();
       ui_.layer = slot_of();
       mark();
       break;
+    case Action::SelectOverlay:
+      ui_.overlay = OverlayId{static_cast<std::uint64_t>(id.arg)};
+      mark();
+      break;
+    case Action::ToggleOverlay: {
+      const OverlayId overlay{static_cast<std::uint64_t>(id.arg)};
+      if (ui_.pending.overlay_toggle == overlay) break;
+      auto box = current_overlay(ui_.canvas, overlay);
+      if (!box) break;
+      ui_.overlay = overlay;
+      box->visible = !box->visible;
+      ui_.pending.overlay_toggle = overlay;
+      edit_layer(*box);
+      break;
+    }
+    case Action::EditOverlay:
+      open_overlay_editor(OverlayId{static_cast<std::uint64_t>(id.arg)}, OverlayKind::Text);
+      break;
+    case Action::AddTextOverlay: open_overlay_editor({}, OverlayKind::Text); break;
+    case Action::AddImageOverlay: open_overlay_editor({}, OverlayKind::Image); break;
+    case Action::ScrollOverlays:
+      ui_.overlay_anchor = static_cast<std::size_t>(id.arg);
+      mark();
+      break;
+    case Action::FieldOverlay: break;  // focus is enough
+    case Action::OverlayColor:
+      if (ui_.overlay_editor) ui_.overlay_editor->color = static_cast<TextColor>(id.arg);
+      mark();
+      break;
+    case Action::OverlayBackdrop:
+      if (ui_.overlay_editor) ui_.overlay_editor->backdrop = id.arg != 0;
+      mark();
+      break;
+    case Action::BrowseImage:
+      if (ui_.overlay_editor && hooks_.choose_image && !ui_.choosing_image) {
+        ui_.choosing_image = true;
+        mark();
+        hooks_.choose_image();
+      }
+      break;
+    case Action::SaveOverlay: save_overlay(); break;
+    case Action::DeleteOverlay: {
+      if (!ui_.overlay_editor || !ui_.overlay_editor->id) break;
+      const SceneId in = ui_.overlay_editor->scene;
+      const OverlayId target = ui_.overlay_editor->id;
+      close_modal(control(Action::AddTextOverlay));
+      ui_.pending.overlay_list = true;
+      submit(RemoveOverlay{in, target});
+      break;
+    }
+    case Action::CancelOverlay: {
+      if (!ui_.overlay_editor) break;
+      const auto& e = *ui_.overlay_editor;
+      close_modal(e.id ? control(Action::EditOverlay, e.id)
+                  : control(e.kind == OverlayKind::Text ? Action::AddTextOverlay
+                                                        : Action::AddImageOverlay));
+      break;
+    }
     case Action::ToggleLayer: {
       const auto slot = slot_of();
       if (ui_.pending.layer_toggle[slot_index(slot)]) break;
       auto layer = current_layer(ui_.canvas, slot);
       if (!layer) break;
-      ui_.layer = slot;
+      select(*layer);
       layer->visible = !layer->visible;
       ui_.pending.layer_toggle[slot_index(slot)] = true;
       edit_layer(*layer);
@@ -493,16 +841,16 @@ void StudioController::activate(ControlId id) {
       const Scene* scene = snapshot_.scene.active_scene();
       if (!scene || ui_.pending.layer_order) break;
       const bool on_top = scene->canvas(ui_.canvas).layers[1].slot == slot_of();
+      ui_.overlay.reset();
       ui_.layer = slot_of();
       ui_.pending.layer_order = true;
       submit(SetLayerOnTop{scene->id, ui_.canvas, slot_of(), !on_top});
       break;
     }
     case Action::FillLayer: {
-      const auto slot = selected_layer(snapshot_, ui_);
-      auto layer = current_layer(ui_.canvas, slot);
+      auto layer = current_selection();
       if (!layer || layer->rect == LayerRect{}) break;
-      ui_.layer = slot;
+      select(*layer);
       layer->rect = {};
       edit_layer(*layer);
       break;
@@ -565,6 +913,12 @@ void StudioController::activate(ControlId id) {
       submit(SetMicMuted{!snapshot_.scene.mic.muted});
       break;
     case Action::MicGain: break;  // slider: pointer drag and arrow keys
+    case Action::ToggleSystemMute:
+      if (ui_.pending.system_mute) break;
+      ui_.pending.system_mute = true;
+      submit(SetSystemMuted{!snapshot_.scene.system_audio.muted});
+      break;
+    case Action::SystemGain: break;  // likewise
 
     case Action::EditLocation: break;  // focus is enough
     case Action::ToggleRecording: {
@@ -702,6 +1056,21 @@ void StudioController::activate(ControlId id) {
       break;
     }
 
+    case Action::BroadcastTab:
+    case Action::ToggleChat:
+    case Action::OpenAccounts:
+    case Action::AccountsPlatform:
+    case Action::SignIn:
+    case Action::CancelSignIn:
+    case Action::SignOut:
+    case Action::OpenVerification:
+    case Action::UpdateStreamInfo:
+    case Action::CloseAccounts: accounts_action(id); break;
+    case Action::FieldClientId:
+    case Action::FieldClientSecret:
+    case Action::FieldStreamTitle:
+    case Action::FieldStreamCategory: break;  // focus is enough
+
     case Action::DismissNotice:
       ui_.notice.reset();
       mark();
@@ -726,6 +1095,16 @@ FieldState* StudioController::focused_field() {
     case Action::FieldDestinationName: return ui_.editor ? &ui_.editor->name : nullptr;
     case Action::FieldEndpoint: return ui_.editor ? &ui_.editor->endpoint : nullptr;
     case Action::FieldKey: return ui_.editor ? &ui_.editor->key : nullptr;
+    case Action::FieldOverlay:
+      return ui_.overlay_editor ? &ui_.overlay_editor->content : nullptr;
+    case Action::FieldClientId:
+      return ui_.accounts_dialog ? &ui_.accounts_dialog->client_id : nullptr;
+    case Action::FieldClientSecret:
+      return ui_.accounts_dialog ? &ui_.accounts_dialog->client_secret : nullptr;
+    case Action::FieldStreamTitle:
+      return ui_.accounts_dialog ? &ui_.accounts_dialog->title : nullptr;
+    case Action::FieldStreamCategory:
+      return ui_.accounts_dialog ? &ui_.accounts_dialog->category : nullptr;
     default: return nullptr;
   }
 }
@@ -817,13 +1196,28 @@ void StudioController::edit_key(const KeyEvent& e, FieldState& f) {
   mark();
 }
 
-void StudioController::step_gain(float delta) {
-  const float base = ui_.gain_drag.value_or(snapshot_.scene.mic.gain);
-  const float next = std::clamp(base + delta, 0.0f, MicSettings::kMaxGain);
-  if (next == base && ui_.gain_drag) return;
-  ui_.gain_drag = next;
+float StudioController::gain_of(SourceSlot slot) const {
+  return slot == SourceSlot::Microphone ? snapshot_.scene.mic.gain
+                                        : snapshot_.scene.system_audio.gain;
+}
+
+void StudioController::send_gain(SourceSlot slot, float gain) {
   ui_.pending.gain = true;
-  submit(SetMicGain{next});
+  if (slot == SourceSlot::Microphone) {
+    submit(SetMicGain{gain});
+  } else {
+    submit(SetSystemGain{gain});
+  }
+}
+
+void StudioController::step_gain(SourceSlot slot, float delta) {
+  const bool following = ui_.gain_drag && ui_.gain_slot == slot;
+  const float base = following ? *ui_.gain_drag : gain_of(slot);
+  const float next = std::clamp(base + delta, 0.0f, MicSettings::kMaxGain);
+  if (next == base && following) return;
+  ui_.gain_slot = slot;
+  ui_.gain_drag = next;
+  send_gain(slot, next);
 }
 
 void StudioController::key_press(const KeyEvent& e) {
@@ -840,15 +1234,21 @@ void StudioController::key_press(const KeyEvent& e) {
     return;
   }
 
-  if (v.editor || v.prompt) {
-    if (e.key == Key::Escape) {
-      return activate(control(v.editor ? Action::CancelDestination : Action::CancelPrompt));
-    }
+  if (v.editor || v.prompt || v.overlay_editor || v.accounts_dialog) {
+    const Action cancel = v.editor           ? Action::CancelDestination
+                          : v.prompt         ? Action::CancelPrompt
+                          : v.overlay_editor ? Action::CancelOverlay
+                                             : Action::CloseAccounts;
+    const Action confirm = v.editor           ? Action::SaveDestination
+                           : v.prompt         ? Action::ConfirmPrompt
+                           : v.overlay_editor ? Action::SaveOverlay
+                           : v.accounts_dialog->primary && v.accounts_dialog->primary->enabled
+                               ? v.accounts_dialog->primary_action
+                               : Action::None;
+    if (e.key == Key::Escape) return activate(control(cancel));
     if (e.key == Key::Tab) return move_focus(e.shift ? -1 : 1);
     if (auto* field = focused_field(); field && wants_text_input()) {
-      if (e.key == Key::Enter) {
-        return activate(control(v.editor ? Action::SaveDestination : Action::ConfirmPrompt));
-      }
+      if (e.key == Key::Enter) return activate(control(confirm));
       return edit_key(e, *field);
     }
     if (arrow) return move_focus(direction);
@@ -899,7 +1299,8 @@ void StudioController::key_press(const KeyEvent& e) {
     case Key::Escape:
       if (drag_) {
         // Put the layer back where the drag began.
-        auto layer = current_layer(drag_->canvas, drag_->slot);
+        auto layer = drag_->overlay ? current_overlay(drag_->canvas, drag_->overlay)
+                                    : current_layer(drag_->canvas, drag_->slot);
         const auto origin = drag_->origin;
         cancel_drag();
         if (layer && layer->rect != origin) {
@@ -926,11 +1327,13 @@ void StudioController::key_press(const KeyEvent& e) {
   }
   if (!focus_) return;
   const auto action = focus_->action;
-  if (action == Action::MicGain) {
-    if (e.key == Key::Home) return step_gain(-MicSettings::kMaxGain);
-    if (e.key == Key::End) return step_gain(MicSettings::kMaxGain);
+  if (action == Action::MicGain || action == Action::SystemGain) {
+    const auto slot =
+        action == Action::MicGain ? SourceSlot::Microphone : SourceSlot::SystemAudio;
+    if (e.key == Key::Home) return step_gain(slot, -MicSettings::kMaxGain);
+    if (e.key == Key::End) return step_gain(slot, MicSettings::kMaxGain);
     if (arrow) {
-      step_gain(e.key == Key::Left || e.key == Key::Down ? -kGainStep : kGainStep);
+      step_gain(slot, e.key == Key::Left || e.key == Key::Down ? -kGainStep : kGainStep);
     }
     return;
   }
@@ -942,7 +1345,8 @@ void StudioController::key_press(const KeyEvent& e) {
   if (horizontal && (action == Action::SetLayout || action == Action::EditCanvas)) {
     return move_within(action, direction);
   }
-  if (!horizontal && (action == Action::SelectScene || action == Action::ToggleDestination ||
+  if (!horizontal && (action == Action::SelectScene || action == Action::SelectOverlay ||
+                      action == Action::ToggleDestination ||
                       action == Action::EditDestination)) {
     return move_within(action, direction);
   }
@@ -995,16 +1399,14 @@ CursorShape StudioController::cursor() const {
   if (hover_->action != Action::Canvas) return CursorShape::Pointer;
   const auto canvas = static_cast<CanvasId>(hover_->arg);
   const auto area = rect_of(*hover_);
-  const auto layers = shown_layers(canvas);
-  if (!area || !layers) return CursorShape::Default;
-  std::optional<SourceSlot> selected;
-  if (canvas == ui_.canvas) selected = selected_layer(snapshot_, ui_);
-  const auto hit = layer_under(area->inset(kCanvasHitMargin), *layers, selected, pointer_x_, pointer_y_);
+  if (!area) return CursorShape::Default;
+  const auto hit = grab_at(canvas, area->inset(kCanvasHitMargin), pointer_x_, pointer_y_);
   return hit ? shape(hit->handle) : CursorShape::Default;
 }
 
 void StudioController::set_gain_from_x(float x, bool final) {
-  const auto rect = rect_of(control(Action::MicGain));
+  const auto rect = rect_of(control(ui_.gain_slot == SourceSlot::Microphone ? Action::MicGain
+                                                                            : Action::SystemGain));
   if (!rect || rect->w <= 0) return;
   float gain = std::clamp((x - rect->x) / rect->w, 0.0f, 1.0f) * MicSettings::kMaxGain;
   gain = std::round(gain / 0.01f) * 0.01f;  // whole percent
@@ -1012,8 +1414,7 @@ void StudioController::set_gain_from_x(float x, bool final) {
   if (std::fabs(gain - last_gain_sent_) >= 0.005f || final) {
     if (gain != last_gain_sent_) {
       last_gain_sent_ = gain;
-      ui_.pending.gain = true;
-      submit(SetMicGain{gain});
+      send_gain(ui_.gain_slot, gain);
     }
   }
   mark();
@@ -1054,7 +1455,9 @@ void StudioController::pointer_press(float x, float y) {
     return;
   }
   focus_ = pressed_;
-  if (pressed_->action == Action::MicGain) {
+  if (pressed_->action == Action::MicGain || pressed_->action == Action::SystemGain) {
+    ui_.gain_slot = pressed_->action == Action::MicGain ? SourceSlot::Microphone
+                                                        : SourceSlot::SystemAudio;
     dragging_gain_ = true;
     last_gain_sent_ = -1.0f;
     set_gain_from_x(x, false);
@@ -1062,15 +1465,15 @@ void StudioController::pointer_press(float x, float y) {
     const auto canvas = static_cast<CanvasId>(pressed_->arg);
     set_canvas(canvas);
     const auto hit_rect = rect_of(*pressed_);
-    const auto layers = shown_layers(canvas);
-    if (hit_rect && layers) {
+    if (hit_rect) {
       const Rect area = hit_rect->inset(kCanvasHitMargin);
-      const auto hit = layer_under(area, *layers, selected_layer(snapshot_, ui_), x, y);
-      if (hit) {
-        ui_.layer = hit->slot;
-        const auto layer = current_layer(canvas, hit->slot);
+      if (const auto hit = grab_at(canvas, area, x, y)) {
+        const auto layer = hit->overlay ? current_overlay(canvas, hit->overlay)
+                                        : current_layer(canvas, hit->slot);
         if (layer) {
-          drag_ = Drag{layer->scene, canvas, hit->slot, hit->handle, x, y, layer->rect, area, false};
+          select(*layer);
+          drag_ = Drag{layer->scene, canvas, hit->slot, hit->overlay, hit->handle,
+                       x,            y,      layer->rect, area,       false};
         }
       }
     }

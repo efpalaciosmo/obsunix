@@ -1,7 +1,7 @@
 #pragma once
 
-// What the user should not have to set up again: video settings, the microphone
-// volume and mute, the recording folder and the streaming destinations. Chosen
+// What the user should not have to set up again: video settings, the volume and
+// mute of the microphone and the system audio, the recording folder and the streaming destinations. Chosen
 // devices are not kept: nothing is opened without being asked. A small
 // line-based file next to the saved scenes. Stream keys are never written to it; they go to a KeyStore.
 
@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "obsunix/accounts.hpp"
 #include "obsunix/core.hpp"
 #include "obsunix/state.hpp"
 
@@ -35,6 +36,7 @@ struct SavedDestination {
 struct SavedSettings {
   VideoSettings video;
   MicSettings mic;
+  MicSettings system_audio;
   std::filesystem::path recording_folder;
   std::vector<SavedDestination> destinations;
   bool operator==(const SavedSettings&) const = default;
@@ -66,6 +68,10 @@ class KeyStore {
 // The desktop's secret service (in a Flatpak, a file encrypted with a secret
 // from the Secret portal). Null when this build has no libsecret.
 std::shared_ptr<KeyStore> make_secret_key_store();
+
+// The same secret service for the platform accounts' tokens and client
+// secrets. Null when this build has no libsecret.
+std::shared_ptr<SecretStore> make_account_secret_store();
 
 // Restores the saved settings into a core and then keeps the file and the keys
 // up to date. Create, restore() and destroy it on the core thread, before the

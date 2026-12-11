@@ -11,6 +11,16 @@ media_core_tests = executable(
 )
 test('media-core', media_core_tests, suite: 'media')
 
+if is_variable('obsunix_overlay_dep')
+  overlay_tests = executable(
+    'obsunix-overlay-tests',
+    'test_overlay_raster.cpp',
+    include_directories: include_directories('.'),
+    dependencies: [obsunix_overlay_dep, obsunix_fixtures_dep, obsunix_test_main_dep],
+  )
+  test('overlays', overlay_tests, suite: 'media')
+endif
+
 if have_gstreamer
   media_engine_tests = executable(
     'obsunix-media-engine-tests',

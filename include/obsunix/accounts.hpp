@@ -1,0 +1,114 @@
+#pragma once
+
+// Platform accounts: signing in to Twitch and YouTube, the title of the stream,
+// and reading its chat. Separate from the core: nothing here affects what is
+// captured or sent. Plain values and an interface; the networking lives in
+// src/platform/accounts.
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace obsunix {
+
+enum class Platform : std::uint8_t { Twitch, YouTube };
+inline constexpr std::array<Platform, 2> kPlatforms{Platform::Twitch, Platform::YouTube};
+constexpr std::size_t platform_index(Platform p) { return static_cast<std::size_t>(p); }
+constexpr const char* platform_name(Platform p) {
+  return p == Platform::Twitch ? "Twitch" : "YouTube";
+}
+
+enum class SignInState : std::uint8_t {
+  SignedOut,
+  Starting,        // asking the platform for a code, or restoring a sign-in
+  WaitingForUser,  // the code has to be entered on the platform's page
+  SignedIn,
+};
+
+enum class ChatLink : std::uint8_t { Off, Connecting, Connected };
+
+struct AccountState {
+  SignInState sign_in = SignInState::SignedOut;
+  std::string client_id;          // the registered application, as configured
+  bool has_client_secret = false;  // YouTube needs one; never reported back
+  std::string user_code;           // while WaitingForUser
+  std::string verification_url;    // while WaitingForUser; always https
+  std::string user_name;           // while SignedIn
+  std::string error;               // why signing in last failed
+  // Stream information, as the platform last reported it.
+  std::string title;
+  std::string category;  // Twitch only
+  bool info_busy = false;
+  std::string info_note;  // the outcome of the last read or change
+  bool info_failed = false;
+  ChatLink chat = ChatLink::Off;
+  std::string chat_note;  // why there is no chat yet, or why it stopped
+
+  bool operator==(const AccountState&) const = default;
+};
+
+// A chat line. Author and text come from strangers: they are valid UTF-8,
+// bounded, and without control characters.
+struct ChatMessage {
+  std::uint64_t sequence = 0;  // unique and increasing
+  Platform platform = Platform::Twitch;
+  std::string author;
+  std::string text;
+  bool highlighted = false;  // the channel's owner or a moderator
+  std::string id;            // the platform's, to honor deletions
+  std::string author_login;
+
+  bool operator==(const ChatMessage&) const = default;
+};
+
+inline constexpr std::size_t kChatHistory = 200;
+
+struct AccountsSnapshot {
+  std::array<AccountState, 2> accounts;  // indexed by platform_index()
+  std::vector<ChatMessage> chat;         // oldest first, at most kChatHistory
+  std::uint64_t revision = 0;
+
+  const AccountState& account(Platform p) const { return accounts[platform_index(p)]; }
+};
+
+// Every method is thread safe and returns without waiting for the network;
+// outcomes appear in later snapshots.
+class Accounts {
+ public:
+  virtual ~Accounts() = default;
+  virtual AccountsSnapshot snapshot() const = 0;
+  virtual std::uint64_t revision() const = 0;
+  // Called from any thread after the snapshot changes. Empty to stop.
+  virtual void set_wake(std::function<void()> wake) = 0;
+
+  // Restores earlier sign-ins from the secret store.
+  virtual void restore() = 0;
+  // The user's own registered application. An empty secret keeps the saved one.
+  virtual void configure(Platform platform, std::string client_id, std::string client_secret) = 0;
+  virtual void sign_in(Platform platform) = 0;
+  virtual void cancel_sign_in(Platform platform) = 0;
+  virtual void sign_out(Platform platform) = 0;
+  virtual void refresh_info(Platform platform) = 0;
+  // `category` is a Twitch category name; empty leaves it unchanged.
+  virtual void set_stream_info(Platform platform, std::string title, std::string category) = 0;
+  virtual void set_chat(Platform platform, bool on) = 0;
+};
+
+// Where tokens and client secrets are kept. Calls may block (a keyring can ask
+// to be unlocked) and are made from the account threads.
+class SecretStore {
+ public:
+  virtual ~SecretStore() = default;
+  virtual std::optional<std::string> load(const std::string& name) = 0;
+  virtual bool store(const std::string& name, const std::string& label,
+                     const std::string& value) = 0;
+  virtual void erase(const std::string& name) = 0;
+  // Makes a call in progress or to come return quickly, for a quick exit.
+  virtual void cancel() {}
+};
+
+}  // namespace obsunix

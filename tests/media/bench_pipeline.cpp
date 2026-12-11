@@ -661,7 +661,7 @@ void run_pipeline(const Options& o) {
       b.layout = ChannelLayout::Stereo;
       b.pts = clock.now();
       b.samples = std::move(samples);
-      engine.on_audio_block(kMic, b);
+      engine.on_audio_block(SourceSlot::Microphone, kMic, b);
     }, late);
   });
   std::thread preview_thread([&] {

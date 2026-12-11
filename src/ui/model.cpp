@@ -39,8 +39,10 @@ SourceRow build_source_row(const SourceState& s, const LocalUi& ui) {
 
   switch (s.status) {
     case SourceStatus::Disabled:
-      row.name = screen ? "No screen or window"
-                        : (s.slot == SourceSlot::Camera ? "No camera" : "No microphone");
+      row.name = screen                            ? "No screen or window"
+                 : s.slot == SourceSlot::Camera      ? "No camera"
+                 : s.slot == SourceSlot::SystemAudio ? "Not captured"
+                                                     : "No microphone";
       row.status = {"Not selected", Tone::Neutral};
       break;
     case SourceStatus::Opening:
@@ -70,9 +72,10 @@ SourceRow build_source_row(const SourceState& s, const LocalUi& ui) {
     }
     case SourceStatus::Unavailable:
       row.name = label.empty() ? "Source" : label;
-      row.status = {screen ? "Sharing ended"
-                           : (s.slot == SourceSlot::Camera ? "Camera disconnected"
-                                                           : "Microphone disconnected"),
+      row.status = {screen                            ? "Sharing ended"
+                    : s.slot == SourceSlot::Camera      ? "Camera disconnected"
+                    : s.slot == SourceSlot::SystemAudio ? "Output disconnected"
+                                                        : "Microphone disconnected",
                     Tone::Bad};
       row.detail = s.reason && !s.reason->message.empty() ? s.reason->message : "Select it again.";
       row.detail_tone = Tone::Bad;
@@ -172,12 +175,28 @@ void build_canvases(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
       out.name = source_label(out.slot);
       out.rect = layers[i].rect;
       out.visible = layers[i].visible;
-      out.selected = c.editing && out.slot == selected;
+      out.selected = c.editing && !selected_overlay(snap, ui) && out.slot == selected;
       out.source_active = source.status == SourceStatus::Active;
       out.note = source_note(source);
       const bool editing_this = ui.layer_edit && scene && ui.layer_edit->scene == scene->id &&
-                                ui.layer_edit->canvas == id && ui.layer_edit->slot == out.slot;
+                                ui.layer_edit->canvas == id && !ui.layer_edit->overlay &&
+                                ui.layer_edit->slot == out.slot;
       out.pending = editing_this || (c.editing && ui.pending.layer_toggle[slot_i(out.slot)]);
+    }
+
+    if (scene) {
+      for (const auto& o : scene->overlays) {
+        const auto& box = o.box(id);
+        OverlayView out{o.id, overlay_name(o), box.rect, box.visible,
+                        c.editing && selected_overlay(snap, ui) == o.id,
+                        c.editing && ui.pending.overlay_toggle == o.id};
+        if (ui.layer_edit && ui.layer_edit->scene == scene->id && ui.layer_edit->canvas == id &&
+            ui.layer_edit->overlay == o.id) {
+          out.rect = ui.layer_edit->rect;
+          out.pending = true;
+        }
+        c.overlays.push_back(std::move(out));
+      }
     }
 
     const bool screen_shown = c.layers[0].slot == SourceSlot::Screen ? c.layers[0].visible
@@ -238,6 +257,57 @@ void build_layer_panel(const LocalUi& ui, StudioView& v) {
       panel.fill = {"Fill canvas", layer.rect != LayerRect{}, false, false, Tone::Neutral};
     }
   }
+  for (const auto& o : c.overlays) {
+    if (!o.selected) continue;
+    panel.position = "At " + percent_of(o.rect.x) + ", " + percent_of(o.rect.y);
+    panel.size = "Size " + percent_of(o.rect.width) + " \xC3\x97 " + percent_of(o.rect.height);
+    panel.fill = {"Fill canvas", o.rect != LayerRect{}, false, false, Tone::Neutral};
+  }
+}
+
+void build_overlays(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
+  auto& panel = v.overlays;
+  const auto& c = v.canvases[canvas_index(ui.canvas)];
+  for (auto it = c.overlays.rbegin(); it != c.overlays.rend(); ++it) {  // top first
+    panel.rows.push_back(
+        {it->id, it->name, it->selected,
+         {it->visible ? "On" : "Off", true, ui.pending.overlay_toggle == it->id, it->visible,
+          it->visible ? Tone::Accent : Tone::Neutral},
+         {"Edit", true, false, false, Tone::Neutral}});
+  }
+  panel.anchor = panel.rows.empty() ? 0 : std::min(ui.overlay_anchor, panel.rows.size() - 1);
+  panel.empty_text = "Text or a logo on top of the picture.";
+  const Scene* scene = snap.scene.active_scene();
+  const bool room = scene && scene->overlays.size() < kMaxOverlays;
+  panel.add_text = {"+ Text", room, ui.pending.overlay_list, false, Tone::Neutral};
+  panel.add_image = {"+ Image", room, ui.pending.overlay_list, false, Tone::Neutral};
+}
+
+void build_overlay_editor(const LocalUi& ui, StudioView& v) {
+  if (!ui.overlay_editor) return;
+  const OverlayEditor& e = *ui.overlay_editor;
+  const bool text = e.kind == OverlayKind::Text;
+  OverlayEditorView out;
+  out.title = string(e.id ? "Edit " : "New ") + (text ? "text" : "image");
+  out.kind = e.kind;
+  const bool typed = text || ui.typed_location;
+  out.content = {text ? "Text" : "Image file (PNG or JPEG)", e.content.text,
+                 text ? "Starting soon" : (typed ? "/path/to/logo.png" : "Nothing chosen"),
+                 e.content.cursor, typed};
+  out.color = e.color;
+  out.backdrop = e.backdrop;
+  if (!text && ui.can_choose_image) {
+    out.browse = Button{"Browse\xE2\x80\xA6", !ui.choosing_image, ui.choosing_image, false,
+                        Tone::Neutral};
+  }
+  out.hint = !e.error.empty() ? e.error
+             : text           ? "One line, sized to fill its box on the picture."
+                              : "A copy is kept, so the original can move.";
+  out.save = {"Save", e.content.text.find_first_not_of(' ') != string::npos, false, false,
+              Tone::Accent};
+  out.cancel = {"Cancel", true, false, false, Tone::Neutral};
+  if (e.id) out.remove = Button{"Remove", true, false, false, Tone::Bad};
+  v.overlay_editor = std::move(out);
 }
 
 void build_scenes(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -274,19 +344,24 @@ void build_layouts(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   }
 }
 
-void build_mic(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
-  const auto& s = snap.source(SourceSlot::Microphone);
-  v.mic.device = build_source_row(s, ui);
-  v.mic.gain = ui.gain_drag.value_or(snap.scene.mic.gain);
-  v.mic.gain_pending = ui.gain_drag.has_value() || ui.pending.gain;
-  v.mic.gain_text = percent(v.mic.gain);
-  v.mic.muted = snap.scene.mic.muted;
-  v.mic.mute.label = v.mic.muted ? "Unmute" : "Mute";
-  v.mic.mute.active = v.mic.muted;
-  v.mic.mute.tone = v.mic.muted ? Tone::Bad : Tone::Neutral;
-  v.mic.mute.pending = ui.pending.mute;
-  v.mic.level = ui.mic_level;
-  v.mic.meter_live = s.status == SourceStatus::Active && !v.mic.muted;
+AudioStripView build_audio_strip(const Snapshot& snap, const LocalUi& ui, SourceSlot slot) {
+  const bool mic = slot == SourceSlot::Microphone;
+  const MicSettings& settings = mic ? snap.scene.mic : snap.scene.system_audio;
+  const auto& s = snap.source(slot);
+  const bool mine = ui.gain_slot == slot;
+  AudioStripView v;
+  v.device = build_source_row(s, ui);
+  v.gain = mine ? ui.gain_drag.value_or(settings.gain) : settings.gain;
+  v.gain_pending = mine && (ui.gain_drag.has_value() || ui.pending.gain);
+  v.gain_text = percent(v.gain);
+  v.muted = settings.muted;
+  v.mute.label = v.muted ? "Unmute" : "Mute";
+  v.mute.active = v.muted;
+  v.mute.tone = v.muted ? Tone::Bad : Tone::Neutral;
+  v.mute.pending = mic ? ui.pending.mute : ui.pending.system_mute;
+  v.level = mic ? ui.mic_level : ui.system_level;
+  v.meter_live = s.status == SourceStatus::Active && !v.muted;
+  return v;
 }
 
 void build_location(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -641,13 +716,128 @@ void build_editor(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   v.editor = std::move(out);
 }
 
+void build_chat(const LocalUi& ui, StudioView& v) {
+  if (!ui.accounts) return;
+  ChatView out;
+  out.open = ui.chat_tab;
+  bool signed_in = false, reading = false;
+  for (const auto p : kPlatforms) {
+    const AccountState& a = ui.accounts->account(p);
+    auto& row = out.accounts[platform_index(p)];
+    row.platform = p;
+    const bool in = a.sign_in == SignInState::SignedIn;
+    signed_in = signed_in || in;
+    reading = reading || a.chat != ChatLink::Off;
+    if (!in) {
+      row.note = "Not signed in";
+    } else if (a.chat == ChatLink::Connected) {
+      row.note = "Connected";
+      row.tone = Tone::Good;
+    } else if (!a.chat_note.empty()) {
+      row.note = a.chat_note;
+      row.tone = Tone::Warn;
+    } else {
+      row.note = a.chat == ChatLink::Connecting ? "Connecting\xE2\x80\xA6" : a.user_name;
+    }
+    row.toggle = {a.chat == ChatLink::Off ? "Off" : "On", in, false, a.chat != ChatLink::Off,
+                  a.chat == ChatLink::Off ? Tone::Neutral : Tone::Accent};
+  }
+  for (const auto& m : ui.accounts->chat) {
+    out.lines.push_back({m.platform, m.author, m.text, m.highlighted});
+  }
+  out.empty_text = !signed_in ? "Sign in to Twitch or YouTube to read your chat here."
+                   : !reading ? "Turn a chat on to read it here."
+                              : "No messages yet.";
+  out.manage = {"Accounts and title\xE2\x80\xA6", true, false, false, Tone::Neutral};
+  v.chat = std::move(out);
+}
+
+void build_accounts_dialog(const LocalUi& ui, StudioView& v) {
+  if (!ui.accounts || !ui.accounts_dialog) return;
+  const AccountsDialog& d = *ui.accounts_dialog;
+  const AccountState& a = ui.accounts->account(d.platform);
+  const bool twitch = d.platform == Platform::Twitch;
+  AccountsView out;
+  out.platform = d.platform;
+  out.state = a.sign_in;
+  out.close = {"Close", true, false, false, Tone::Neutral};
+  switch (a.sign_in) {
+    case SignInState::SignedOut: {
+      out.status = "Not signed in";
+      out.client_id = field_view("Client ID of your application", d.client_id, "Paste it here");
+      bool ready = !d.client_id.text.empty();
+      if (!twitch) {
+        out.client_secret = field_view(
+            "Client secret", d.client_secret,
+            a.has_client_secret ? "Stored \xE2\x80\x94 type to replace it" : "Paste it here");
+        // Like a stream key: one bullet per typed code point.
+        const string bullet = "\xE2\x80\xA2";
+        out.client_secret->text.clear();
+        for (std::size_t n = utf8_length(d.client_secret.text); n > 0; --n) {
+          out.client_secret->text += bullet;
+        }
+        out.client_secret->cursor =
+            utf8_length(std::string_view(d.client_secret.text)
+                            .substr(0, std::min(d.client_secret.cursor, d.client_secret.text.size()))) *
+            bullet.size();
+        ready = ready && (a.has_client_secret || !d.client_secret.text.empty());
+      }
+      out.hint = !a.error.empty() ? a.error
+                 : twitch ? "Register an application at dev.twitch.tv/console with client type "
+                            "Public, then paste its Client ID."
+                          : "In Google Cloud, enable the YouTube Data API and create an OAuth "
+                            "client for TVs and limited input devices.";
+      if (!a.error.empty()) out.hint_tone = Tone::Warn;
+      out.primary = Button{"Sign in", ready, false, false, Tone::Accent};
+      out.primary_action = Action::SignIn;
+      break;
+    }
+    case SignInState::Starting:
+      out.status = "Contacting " + string(platform_name(d.platform)) + "\xE2\x80\xA6";
+      out.secondary = Button{"Cancel", true, false, false, Tone::Neutral};
+      out.secondary_action = Action::CancelSignIn;
+      break;
+    case SignInState::WaitingForUser:
+      out.status = "Waiting for you";
+      out.status_tone = Tone::Accent;
+      out.code = a.user_code;
+      out.url = a.verification_url;
+      out.hint = "Open the page in a browser, sign in and enter the code.";
+      if (ui.can_open_uri) {
+        out.primary = Button{"Open page", true, false, false, Tone::Accent};
+        out.primary_action = Action::OpenVerification;
+      }
+      out.secondary = Button{"Cancel", true, false, false, Tone::Neutral};
+      out.secondary_action = Action::CancelSignIn;
+      break;
+    case SignInState::SignedIn:
+      out.status = "Signed in as " + a.user_name;
+      out.status_tone = Tone::Good;
+      out.title = field_view("Stream title", d.title, "What are you doing today?");
+      if (twitch) out.category = field_view("Category", d.category, "Leave empty to keep it");
+      out.hint = a.info_note;
+      out.hint_tone = a.info_failed ? Tone::Warn : Tone::Neutral;
+      out.primary = Button{"Update", !d.title.text.empty() && !a.info_busy, a.info_busy, false,
+                           Tone::Accent};
+      out.primary_action = Action::UpdateStreamInfo;
+      out.secondary = Button{"Sign out", true, false, false, Tone::Neutral};
+      out.secondary_action = Action::SignOut;
+      break;
+  }
+  v.accounts_dialog = std::move(out);
+}
+
 void build_menu(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   if (!ui.menu) return;
   const auto slot = *ui.menu;
   MenuView m;
   m.slot = slot;
-  m.title = slot == SourceSlot::Camera ? "Choose a camera" : "Choose a microphone";
-  m.empty_text = slot == SourceSlot::Camera ? "No cameras found" : "No microphones found";
+  m.title = slot == SourceSlot::Camera        ? "Choose a camera"
+            : slot == SourceSlot::SystemAudio ? "Capture what plays on"
+                                              : "Choose a microphone";
+  m.empty_text = slot == SourceSlot::Camera        ? "No cameras found"
+                 : slot == SourceSlot::SystemAudio ? "No audio outputs found"
+                                                   : "No microphones found";
   m.refresh_label = "Refresh list";
   const auto& current = snap.source(slot);
   for (const auto& d : ui.devices[slot_i(slot)]) {
@@ -725,6 +915,7 @@ std::string source_label(SourceSlot slot) {
     case SourceSlot::Screen: return "Screen";
     case SourceSlot::Camera: return "Camera";
     case SourceSlot::Microphone: return "Microphone";
+    case SourceSlot::SystemAudio: return "System audio";
   }
   return {};
 }
@@ -751,6 +942,18 @@ SourceSlot selected_layer(const Snapshot& snap, const LocalUi& ui) {
   return SourceSlot::Screen;
 }
 
+std::optional<OverlayId> selected_overlay(const Snapshot& snap, const LocalUi& ui) {
+  const Scene* scene = snap.scene.active_scene();
+  if (ui.overlay && scene && scene->overlay(*ui.overlay)) return ui.overlay;
+  return std::nullopt;
+}
+
+std::string overlay_name(const Overlay& overlay) {
+  if (overlay.kind == OverlayKind::Text) return overlay.content;
+  const auto slash = overlay.content.find_last_of('/');
+  return slash == string::npos ? overlay.content : overlay.content.substr(slash + 1);
+}
+
 std::vector<std::string> preflight_warnings(const Snapshot& snap, bool mic_silent) {
   const bool startable = std::any_of(
       snap.destinations.begin(), snap.destinations.end(), [&](const DestinationState& d) {
@@ -761,7 +964,10 @@ std::vector<std::string> preflight_warnings(const Snapshot& snap, bool mic_silen
   std::vector<string> out;
   const auto mic = snap.source(SourceSlot::Microphone).status;
   if (mic != SourceStatus::Active) {
-    out.push_back("No microphone is on: viewers will hear nothing.");
+    out.push_back(snap.source(SourceSlot::SystemAudio).status == SourceStatus::Active &&
+                          !snap.scene.system_audio.muted && snap.scene.system_audio.gain > 0.0f
+                      ? "No microphone is on: viewers will hear only your computer's audio."
+                      : "No microphone is on: viewers will hear nothing.");
   } else if (snap.scene.mic.muted) {
     out.push_back("The microphone is muted.");
   } else if (snap.scene.mic.gain <= 0.0f) {
@@ -826,14 +1032,17 @@ StudioView build_view(const Snapshot& snap, const LocalUi& ui) {
   build_scenes(snap, ui, v);
   build_canvases(snap, ui, v);
   build_layer_panel(ui, v);
+  build_overlays(snap, ui, v);
   build_layouts(snap, ui, v);
   v.screen = build_source_row(snap.source(SourceSlot::Screen), ui);
   v.camera = build_source_row(snap.source(SourceSlot::Camera), ui);
-  build_mic(snap, ui, v);
+  v.mic = build_audio_strip(snap, ui, SourceSlot::Microphone);
+  v.system_audio = build_audio_strip(snap, ui, SourceSlot::SystemAudio);
   build_location(snap, ui, v);
   build_video(snap, ui, v);
   build_recording(snap, ui, v);
   build_broadcast(snap, ui, v);
+  build_chat(ui, v);
   build_session(snap, ui, v);
   v.notice = ui.notice;
   // One modal layer at a time; the close dialog wins.
@@ -842,7 +1051,14 @@ StudioView build_view(const Snapshot& snap, const LocalUi& ui) {
   if (!v.dialog) build_preflight(ui, v);
   if (!v.dialog) build_editor(snap, ui, v);
   if (!v.dialog && !v.editor) build_prompt(snap, ui, v);
-  if (!v.dialog && !v.preflight && !v.editor && !v.prompt && !v.video_dialog) build_menu(snap, ui, v);
+  if (!v.dialog && !v.editor && !v.prompt) build_overlay_editor(ui, v);
+  if (!v.dialog && !v.preflight && !v.editor && !v.prompt && !v.overlay_editor) {
+    build_accounts_dialog(ui, v);
+  }
+  if (!v.dialog && !v.preflight && !v.editor && !v.prompt && !v.overlay_editor && !v.video_dialog &&
+      !v.accounts_dialog) {
+    build_menu(snap, ui, v);
+  }
   return v;
 }
 
@@ -890,6 +1106,34 @@ std::vector<ControlId> focus_order(const StudioView& v) {
     add(control(Action::ConfirmPrompt));
     return order;
   }
+  if (v.accounts_dialog) {
+    const auto& d = *v.accounts_dialog;
+    for (const auto p : kPlatforms) add(control(Action::AccountsPlatform, p));
+    add(control(Action::FieldClientId), d.client_id.has_value());
+    add(control(Action::FieldClientSecret), d.client_secret.has_value());
+    add(control(Action::FieldStreamTitle), d.title.has_value());
+    add(control(Action::FieldStreamCategory), d.category.has_value());
+    add(control(d.secondary_action), d.secondary && d.secondary->enabled);
+    add(control(Action::CloseAccounts));
+    add(control(d.primary_action), d.primary && d.primary->enabled);
+    return order;
+  }
+  if (v.overlay_editor) {
+    const auto& e = *v.overlay_editor;
+    add(control(Action::FieldOverlay), e.content.enabled);
+    add(control(Action::BrowseImage), e.browse && e.browse->enabled);
+    if (e.kind == OverlayKind::Text) {
+      for (const auto color : kTextColors) {
+        add(control(Action::OverlayColor, static_cast<std::int64_t>(color)));
+      }
+      add(control(Action::OverlayBackdrop, 1));
+      add(control(Action::OverlayBackdrop, 0));
+    }
+    add(control(Action::DeleteOverlay), e.remove && e.remove->enabled);
+    add(control(Action::CancelOverlay));
+    add(control(Action::SaveOverlay), e.save.enabled);
+    return order;
+  }
   if (v.menu) {
     for (std::size_t i = 0; i <= v.menu->items.size(); ++i) {
       add(control(Action::PickMenuItem, static_cast<std::int64_t>(i)));
@@ -897,12 +1141,19 @@ std::vector<ControlId> focus_order(const StudioView& v) {
     return order;
   }
 
-  // Left column: scenes, then layers.
+  // Left column: scenes, overlays, then layers.
   for (const auto& row : v.scenes.rows) add(control(Action::SelectScene, row.id));
   add(control(Action::NewScene), v.scenes.create.enabled);
   add(control(Action::DuplicateScene), v.scenes.duplicate.enabled);
   add(control(Action::RenameScene), v.scenes.rename.enabled);
   add(control(Action::RemoveScene), v.scenes.remove.enabled);
+  for (const auto& row : v.overlays.rows) {
+    add(control(Action::ToggleOverlay, row.id));
+    add(control(Action::SelectOverlay, row.id));
+    add(control(Action::EditOverlay, row.id));
+  }
+  add(control(Action::AddTextOverlay), v.overlays.add_text.enabled);
+  add(control(Action::AddImageOverlay), v.overlays.add_image.enabled);
   for (const CanvasId c : kAllCanvases) add(control(Action::EditCanvas, c));
   for (const auto& row : v.layers.rows) {
     add(control(Action::ToggleLayer, row.slot));
@@ -923,6 +1174,11 @@ std::vector<ControlId> focus_order(const StudioView& v) {
   add_source(v.mic.device);
   add(control(Action::MicGain));
   add(control(Action::ToggleMute));
+  const auto& system = v.system_audio.device;
+  add(control(Action::ChooseSource, SourceSlot::SystemAudio));
+  add(control(Action::SystemGain), system.active);
+  add(control(Action::ToggleSystemMute), system.active);
+  add(control(Action::RemoveSource, SourceSlot::SystemAudio), system.remove.enabled);
 
   // Right column: video, recording, then the broadcast.
   add(control(Action::OpenVideo));
@@ -931,12 +1187,23 @@ std::vector<ControlId> focus_order(const StudioView& v) {
       v.recording.choose_folder && v.recording.choose_folder->enabled);
   add(control(Action::ToggleRecording), v.recording.action.enabled);
   add(control(Action::OpenFolder), v.recording.show_open_folder);
-  for (const auto& row : v.broadcast.rows) {
-    add(control(Action::ToggleDestination, row.id));
-    add(control(Action::RetryDestination, row.id), row.retry && row.retry->enabled);
-    add(control(Action::EditDestination, row.id), row.edit.enabled);
+  if (v.chat) {
+    add(control(Action::BroadcastTab, std::int64_t{0}));
+    add(control(Action::BroadcastTab, std::int64_t{1}));
   }
-  add(control(Action::AddDestination));
+  if (v.chat && v.chat->open) {
+    for (const auto& row : v.chat->accounts) {
+      add(control(Action::ToggleChat, row.platform), row.toggle.enabled);
+    }
+    add(control(Action::OpenAccounts));
+  } else {
+    for (const auto& row : v.broadcast.rows) {
+      add(control(Action::ToggleDestination, row.id));
+      add(control(Action::RetryDestination, row.id), row.retry && row.retry->enabled);
+      add(control(Action::EditDestination, row.id), row.edit.enabled);
+    }
+    add(control(Action::AddDestination));
+  }
   add(control(Action::ToggleBroadcast), v.broadcast.action.enabled);
   add(control(Action::DismissNotice), v.notice.has_value());
   return order;

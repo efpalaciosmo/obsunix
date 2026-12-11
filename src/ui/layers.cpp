@@ -45,20 +45,27 @@ Rect layer_box(const Rect& canvas, const LayerRect& r) {
           (y1 - y0) * canvas.h};
 }
 
+std::optional<Handle> corner_at(const Rect& canvas, const LayerRect& rect, float x, float y) {
+  const Rect box = layer_box(canvas, rect);
+  // On a tiny box the corners would swallow the middle: shrink their reach.
+  const float reach = std::clamp(std::min(box.w, box.h) / 3.0f, 3.0f, kHandleReach);
+  const auto near = [&](float cx, float cy) {
+    return std::fabs(x - cx) <= reach && std::fabs(y - cy) <= reach;
+  };
+  if (near(box.right(), box.bottom())) return Handle::BottomRight;
+  if (near(box.x, box.y)) return Handle::TopLeft;
+  if (near(box.right(), box.y)) return Handle::TopRight;
+  if (near(box.x, box.bottom())) return Handle::BottomLeft;
+  return std::nullopt;
+}
+
 std::optional<LayerHit> layer_under(const Rect& canvas, const std::array<Layer, 2>& layers,
                                     std::optional<SourceSlot> selected, float x, float y) {
   for (const auto& layer : layers) {
     if (!selected || layer.slot != *selected || !layer.visible) continue;
-    const Rect box = layer_box(canvas, layer.rect);
-    // On a tiny box the corners would swallow the middle: shrink their reach.
-    const float reach = std::clamp(std::min(box.w, box.h) / 3.0f, 3.0f, kHandleReach);
-    const auto near = [&](float cx, float cy) {
-      return std::fabs(x - cx) <= reach && std::fabs(y - cy) <= reach;
-    };
-    if (near(box.right(), box.bottom())) return LayerHit{layer.slot, Handle::BottomRight};
-    if (near(box.x, box.y)) return LayerHit{layer.slot, Handle::TopLeft};
-    if (near(box.right(), box.y)) return LayerHit{layer.slot, Handle::TopRight};
-    if (near(box.x, box.bottom())) return LayerHit{layer.slot, Handle::BottomLeft};
+    if (const auto corner = corner_at(canvas, layer.rect, x, y)) {
+      return LayerHit{layer.slot, *corner};
+    }
   }
   for (auto it = layers.rbegin(); it != layers.rend(); ++it) {
     if (it->visible && layer_box(canvas, it->rect).contains(x, y)) {

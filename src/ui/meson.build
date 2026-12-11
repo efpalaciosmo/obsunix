@@ -10,7 +10,7 @@
 #
 # Window requirements: wayland-client, wayland-egl, wayland-cursor, egl,
 # xkbcommon, wayland-scanner, the wayland-protocols XML (xdg-shell, viewporter,
-# fractional-scale-v1), FreeType and fontconfig. OpenGL ES is reached through
+# fractional-scale-v1, xdg-foreign-unstable-v2), FreeType and fontconfig. OpenGL ES is reached through
 # eglGetProcAddress, so libGLESv2 is not linked.
 
 ui_inc = include_directories('.')
@@ -77,6 +77,7 @@ if ui_have_window
     'xdg-shell': protocol_dir / 'stable/xdg-shell/xdg-shell.xml',
     'viewporter': protocol_dir / 'stable/viewporter/viewporter.xml',
     'fractional-scale-v1': protocol_dir / 'staging/fractional-scale/fractional-scale-v1.xml',
+    'xdg-foreign-unstable-v2': protocol_dir / 'unstable/xdg-foreign/xdg-foreign-unstable-v2.xml',
   }
   protocol_sources = []
   foreach name, xml : protocol_xml
@@ -141,10 +142,16 @@ if ui_have_text
     demo_sources += ['demo/window.cpp', 'demo/gl_check.cpp']
     demo_args += '-DOBSUNIX_UI_WAYLAND=1'
   endif
+  demo_deps = [obsunix_ui_dep, obsunix_fixtures_dep]
+  # With the overlay rasterizer the demo's preview shows overlays as streamed.
+  if is_variable('obsunix_overlay_dep')
+    demo_deps += obsunix_overlay_dep
+    demo_args += '-DOBSUNIX_DEMO_OVERLAYS=1'
+  endif
   obsunix_studio_demo = executable(
     'obsunix-studio-demo',
     demo_sources,
     cpp_args: demo_args,
-    dependencies: [obsunix_ui_dep, obsunix_fixtures_dep],
+    dependencies: demo_deps,
   )
 endif

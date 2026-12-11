@@ -1,6 +1,6 @@
 # Studio UI
 
-Contract revision used: `obsunix-contract/3`. Owned paths: `src/ui/`, `tests/ui/`.
+Contract revision used: `obsunix-contract/4`. Owned paths: `src/ui/`, `tests/ui/`.
 
 ## What is here
 
@@ -90,6 +90,13 @@ Hooks and feeds the host supplies (all optional):
   broadcast does not ask.
 * **Signals.** `SIGINT`, `SIGTERM` and `SIGHUP` stop the outputs without asking and close once the recording is
   finalized. The same signal a second time ends the process at once.
+* **Overlays.** The *Overlays* card lists those of the active scene, top first; the switch acts on the
+  canvas being edited. A chosen overlay is moved and resized on the preview like a layer, and is picked
+  before the layers under it. A new one is placed clear of the others and selected.
+* **System audio.** Off until captured; then it has the same volume, meter and mute as the microphone.
+* **Chat and accounts** appear only when the host passes `StudioHooks::accounts`: a *Chat* tab in the
+  broadcast card and a dialog that signs in (device code) and then changes the title. A typed client
+  secret is drawn only as bullets. `open_uri` is only ever given an `https` address.
 * **Unavailable window.** The loop never blocks on drawing (swap interval 0, `wl_surface.frame` pacing), so an
   occluded window keeps pumping the core and simply stops painting.
 * **Idle cost.** The loop wakes for preview frames only while a canvas has a picture and a visible, active
@@ -110,9 +117,9 @@ Hooks and feeds the host supplies (all optional):
 | `←` / `→` | layout presets, canvas selector | move within the group |
 | `←` / `→`, `Home` / `End` | gain slider | adjust |
 | `Delete` | focused scene | remove (asks first) |
-| arrows | focused canvas | move the selected layer by 1% (`Ctrl`: 5%) |
-| `Shift`+arrows | focused canvas | resize the selected layer by 1% (`Ctrl`: 5%) |
-| `Enter` / `Space` | focused canvas | select the other layer |
+| arrows | focused canvas | move the selected layer or overlay by 1% (`Ctrl`: 5%) |
+| `Shift`+arrows | focused canvas | resize the selected layer or overlay by 1% (`Ctrl`: 5%) |
+| `Enter` / `Space` | focused canvas | select the next layer or overlay |
 | `Enter` / `Esc` | text field in a dialog | confirm / cancel |
 | `Ctrl+Backspace` | text field | delete up to the cursor |
 | `Ctrl+V` | text field | paste |

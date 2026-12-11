@@ -9,12 +9,19 @@
 
 namespace obsunix {
 
-// The scene has exactly one slot of each kind (MVP: one screen, one camera,
-// one microphone).
-enum class SourceSlot : std::uint8_t { Screen, Camera, Microphone };
+// The scene has exactly one slot of each kind: one screen, one camera, one
+// microphone, and the sound the computer plays (an output's monitor).
+enum class SourceSlot : std::uint8_t { Screen, Camera, Microphone, SystemAudio };
 
-inline constexpr std::array<SourceSlot, 3> kAllSlots{
-    SourceSlot::Screen, SourceSlot::Camera, SourceSlot::Microphone};
+inline constexpr std::size_t kSlotCount = 4;
+inline constexpr std::array<SourceSlot, kSlotCount> kAllSlots{
+    SourceSlot::Screen, SourceSlot::Camera, SourceSlot::Microphone,
+    SourceSlot::SystemAudio};
+
+// True for the sources that have layers on a canvas.
+constexpr bool has_picture(SourceSlot slot) noexcept {
+  return slot == SourceSlot::Screen || slot == SourceSlot::Camera;
+}
 
 constexpr std::size_t slot_index(SourceSlot slot) noexcept {
   return static_cast<std::size_t>(slot);
@@ -115,8 +122,8 @@ struct Reason {
   bool operator==(const Reason&) const = default;
 };
 
-// Linear gain (1.0 = unity) and mute for the microphone. Shared by the core,
-// the device adapter, and the media engine.
+// Linear gain (1.0 = unity) and mute for an audio source: the microphone or the
+// system audio. Shared by the core, the device adapter, and the media engine.
 struct MicSettings {
   static constexpr float kMaxGain = 4.0f;
 

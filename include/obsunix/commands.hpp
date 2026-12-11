@@ -58,6 +58,9 @@ struct SetLayerOnTop {
 // Linear gain in [0, MicSettings::kMaxGain].
 struct SetMicGain { float gain = 1.0f; };
 struct SetMicMuted { bool muted = false; };
+// The same for the system audio; the two are mixed.
+struct SetSystemGain { float gain = 1.0f; };
+struct SetSystemMuted { bool muted = false; };
 
 // Rejected while a recording is starting, running, or finalizing.
 struct SetRecordingLocation { std::filesystem::path location; };
@@ -102,6 +105,36 @@ struct RestoreStreamKey {
   std::string key;
 };
 
+// Text and image overlays of a scene. Content is the text or the image's path,
+// at most kMaxOverlayText bytes without control characters; a scene holds at
+// most kMaxOverlays. A new one gets default_overlay_box on both canvases.
+struct AddOverlay {
+  SceneId scene;
+  OverlayKind kind = OverlayKind::Text;
+  std::string content;
+  TextColor color = TextColor::White;
+  bool backdrop = true;
+};
+struct UpdateOverlay {
+  SceneId scene;
+  OverlayId overlay;
+  std::string content;
+  TextColor color = TextColor::White;
+  bool backdrop = true;
+};
+// Moves, resizes, shows or hides an overlay on one canvas.
+struct SetOverlayBox {
+  SceneId scene;
+  CanvasId canvas = CanvasId::Horizontal;
+  OverlayId overlay;
+  LayerRect rect;
+  bool visible = true;
+};
+struct RemoveOverlay {
+  SceneId scene;
+  OverlayId overlay;
+};
+
 // Output starts require an available video source on their canvas of the active
 // scene. A recording also needs a save location; a destination needs an rtmp://
 // or rtmps:// endpoint and a key.
@@ -115,7 +148,9 @@ using Command = std::variant<ListSources, SelectSource, RemoveSource, SetLayout,
                              SetLayer, SetLayerOnTop, AddDestination,
                              UpdateDestination, RemoveDestination,
                              SetDestinationEnabled, StartBroadcast, StopBroadcast,
-                             SetVideoSettings, RestoreStreamKey>;
+                             SetVideoSettings, RestoreStreamKey, SetSystemGain,
+                             SetSystemMuted, AddOverlay, UpdateOverlay, SetOverlayBox,
+                             RemoveOverlay>;
 
 // Stable name of the command type, safe for logs (carries no arguments, so no
 // stream key).

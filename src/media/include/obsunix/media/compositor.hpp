@@ -6,6 +6,7 @@
 // engine hands to both that canvas's preview and its encoder.
 
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -32,8 +33,29 @@ struct Rect {
 struct Placement {
   SourceSlot slot = SourceSlot::Screen;
   Rect destination;  // on the canvas
+  // Set for an overlay (`slot` is then unused): premultiplied BGRA of exactly
+  // the destination's size, packed.
+  std::shared_ptr<const FrameStorage> overlay;
   bool operator==(const Placement&) const = default;
 };
+
+// Draws the picture of an overlay.
+class OverlayRasterizer {
+ public:
+  virtual ~OverlayRasterizer() = default;
+  // The overlay as a packed Bgra8 frame with premultiplied alpha, its aspect
+  // kept and no larger than `box`. Empty when it cannot be drawn (a missing or
+  // unreadable image).
+  virtual std::optional<VideoFrame> render(const Overlay& overlay, Size box) = 0;
+};
+
+// The size in canvas pixels of a layer or overlay box.
+Size box_size(Size canvas, const LayerRect& rect);
+
+// Adds an overlay's picture above what `plan` already holds, centered in its
+// box. Nothing is added when it misses the canvas.
+void place_overlay(std::vector<Placement>& plan, Size canvas, const LayerRect& rect,
+                   const VideoFrame& picture);
 
 // Where the visible layers of one canvas land, bottom layer first. `screen` and
 // `camera` are the sizes of the frames currently available (unset when the

@@ -26,6 +26,7 @@ Core commands and state carry application values. D-Bus proxies, PipeWire handle
 - Suggested source states are disabled, selecting or opening, active, unavailable, and failed. Suggested recording states are idle, starting, recording, finalizing, saved, and failed. Suggested stream states are idle, connecting, live, stopping, and failed. P0 can refine the state representation while preserving these observable distinctions.
 - Since `obsunix-contract/2`: scenes (`SceneId`) place the screen and camera independently on a horizontal and a vertical canvas (`CanvasId`); each streaming destination (`DestinationId`) has its own canvas, session and state, including reconnecting. See `include/obsunix/scene.hpp`, `state.hpp`, and `commands.hpp`.
 - Since `obsunix-contract/3`: `VideoSettings` (resolution, frame rate, bitrate) is core state, changed only while no output is busy, and applies to both canvases; a host with a secret store reads keys with `Core::stream_key` and returns them with `RestoreStreamKey`.
+- Since `obsunix-contract/4`: system audio is a fourth source slot (`SourceSlot::SystemAudio`, with its own volume and mute); `AudioSink::on_audio_block` names the slot; `CoreAdapters::system_audio` is optional. Scenes hold text and image overlays (`AddOverlay`, `UpdateOverlay`, `SetOverlayBox`, `RemoveOverlay`), drawn above the sources on each canvas. Outputs still need a visible video source. Platform accounts and chat are a separate interface (`accounts.hpp`) that the core does not know about.
 
 ## Media exchange
 

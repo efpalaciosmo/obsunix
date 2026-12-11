@@ -219,7 +219,7 @@ struct Rig {
       AudioBlock b;
       b.frame_count = 480;
       b.samples = s;
-      engine->on_audio_block(kMic, b);
+      engine->on_audio_block(SourceSlot::Microphone, kMic, b);
       clock.advance(milliseconds(10));
       engine->advance_to(clock.now());
     }

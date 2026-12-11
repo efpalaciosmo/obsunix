@@ -336,3 +336,21 @@ OBSUNIX_TEST(screen_adapter_drives_core_through_grant_cancel_and_loss) {
   CHECK_EQ(lost.reason->kind, ErrorKind::InputLost);
   CHECK(client.mirrors_core());
 }
+
+OBSUNIX_TEST(each_open_names_the_window_the_picker_belongs_to) {
+  auto portal = std::make_shared<FakePortal>();
+  std::string window;
+  ScreenCastDeps deps;
+  deps.portal = portal;
+  deps.receivers = std::make_shared<FakeReceivers>();
+  deps.parent_window = [&window] { return window; };
+  CaptureLog events;
+  auto adapter = make_screencast_adapter(std::move(deps));
+
+  adapter->open(OpenRequest{SourceSlot::Screen, kS1, std::nullopt}, events);
+  window = "wayland:handle";  // the compositor exported the window meanwhile
+  adapter->open(OpenRequest{SourceSlot::Screen, kS2, std::nullopt}, events);
+  REQUIRE_EQ(portal->requests.size(), 2u);
+  CHECK(portal->requests[0].parent_window.empty());
+  CHECK_EQ(portal->requests[1].parent_window, std::string("wayland:handle"));
+}

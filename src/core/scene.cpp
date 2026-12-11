@@ -41,6 +41,15 @@ CanvasScene preset_canvas(Layout layout, CanvasId canvas) noexcept {
   return out;
 }
 
+OverlayBox default_overlay_box(OverlayKind kind, CanvasId canvas) noexcept {
+  const bool wide = canvas == CanvasId::Horizontal;
+  if (kind == OverlayKind::Text) {  // a band along the lower part
+    return {wide ? LayerRect{0.05f, 0.82f, 0.9f, 0.12f} : LayerRect{0.05f, 0.78f, 0.9f, 0.07f}, true};
+  }
+  // A corner for a logo: top right.
+  return {wide ? LayerRect{0.78f, 0.04f, 0.18f, 0.18f} : LayerRect{0.64f, 0.03f, 0.32f, 0.16f}, true};
+}
+
 void apply_preset(Scene& scene, Layout layout) noexcept {
   scene.layout = layout;
   for (auto canvas : kAllCanvases) scene.canvas(canvas) = preset_canvas(layout, canvas);

@@ -14,6 +14,9 @@ namespace obsunix::devices {
 // float blocks; PipeWire converts whatever the device produces.
 std::shared_ptr<DeviceBackend> make_pipewire_microphone_backend(const Clock& clock);
 
+// Captures what an output plays (its monitor).
+std::shared_ptr<DeviceBackend> make_pipewire_system_audio_backend(const Clock& clock);
+
 // Camera: video sources reached through the Camera portal. `portal` may be
 // null (no GIO); outside a sandbox the backend then falls back to the default
 // PipeWire socket, inside one the camera is unavailable. Delivers BGRA frames;

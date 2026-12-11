@@ -99,6 +99,7 @@ OBSUNIX_TEST(settings_and_destinations_are_still_there_after_reopening) {
     client.issue(SetVideoSettings{video});
     client.issue(SetMicGain{1.35f});
     client.issue(SetMicMuted{true});
+    client.issue(SetSystemGain{0.5f});
     client.issue(SetRecordingLocation{"/elsewhere"});
     client.issue(AddDestination{"YouTube", "rtmps://a.example/live", "secret-one",
                                 CanvasId::Horizontal});
@@ -118,6 +119,7 @@ OBSUNIX_TEST(settings_and_destinations_are_still_there_after_reopening) {
   const auto state = core.snapshot();
   CHECK_EQ(state.video, video);
   CHECK_EQ(state.scene.mic, (MicSettings{1.35f, true}));
+  CHECK_EQ(state.scene.system_audio, (MicSettings{0.5f, false}));
   CHECK(state.source(SourceSlot::Microphone).status == SourceStatus::Disabled);
   CHECK_EQ(state.recording.location, std::filesystem::path("/elsewhere"));
   REQUIRE_EQ(state.destinations.size(), 2u);

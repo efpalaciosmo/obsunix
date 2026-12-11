@@ -117,6 +117,31 @@ SavedScenes load_scenes(const std::filesystem::path& file) {
         next.layout = *layout_from(layout);
         scene = std::move(next);
         layers = {};
+      } else if (kind == "overlay" && scene) {
+        Overlay overlay;
+        std::string kind_word;
+        int color = 0, backdrop = 0;
+        bool ok = read_number(words, overlay.id.value) && static_cast<bool>(words >> kind_word) &&
+                  (kind_word == "text" || kind_word == "image") && read_number(words, color) &&
+                  color >= 0 && color < static_cast<int>(kTextColors.size()) &&
+                  read_number(words, backdrop);
+        for (auto& box : overlay.canvases) {
+          int visible = 0;
+          ok = ok && read_number(words, visible) && read_number(words, box.rect.x) &&
+               read_number(words, box.rect.y) && read_number(words, box.rect.width) &&
+               read_number(words, box.rect.height) && is_valid(box.rect);
+          box.visible = visible != 0;
+        }
+        ok = ok && words.get() == ' ' && std::getline(words, overlay.content) &&
+             !overlay.content.empty();
+        if (!ok) {
+          damaged = true;
+          continue;
+        }
+        overlay.kind = kind_word == "text" ? OverlayKind::Text : OverlayKind::Image;
+        overlay.color = static_cast<TextColor>(color);
+        overlay.backdrop = backdrop != 0;
+        scene->overlays.push_back(std::move(overlay));
       } else if (kind == "layer" && scene) {
         std::string canvas_word, slot_word;
         int visible = 0;
@@ -171,6 +196,17 @@ bool save_scenes(const std::filesystem::path& file, const SceneState& state) {
               << (l.visible ? '1' : '0') << ' ' << number(l.rect.x) << ' ' << number(l.rect.y)
               << ' ' << number(l.rect.width) << ' ' << number(l.rect.height) << '\n';
         }
+      }
+      for (const auto& o : scene.overlays) {
+        out << "overlay " << std::to_string(o.id.value) << ' '
+            << (o.kind == OverlayKind::Text ? "text" : "image") << ' '
+            << std::to_string(static_cast<int>(o.color)) << ' ' << (o.backdrop ? '1' : '0');
+        for (const auto& box : o.canvases) {
+          out << ' ' << (box.visible ? '1' : '0') << ' ' << number(box.rect.x) << ' '
+              << number(box.rect.y) << ' ' << number(box.rect.width) << ' '
+              << number(box.rect.height);
+        }
+        out << ' ' << one_line(o.content) << '\n';
       }
     }
     out.flush();

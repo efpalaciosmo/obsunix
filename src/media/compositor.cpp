@@ -285,6 +285,27 @@ void draw(const VideoFrame& f, Rect dst, Rect clip, std::byte* canvas, std::size
   }
 }
 
+// Premultiplied source over an opaque canvas.
+void blend(const Placement& p, Rect clip, std::byte* canvas, std::size_t canvas_stride) {
+  const std::size_t stride = std::size_t{p.destination.width} * 4;
+  const auto pixels = p.overlay->bytes();
+  if (clip.width == 0 || pixels.size() < stride * p.destination.height) return;
+  for (std::uint32_t y = 0; y < clip.height; ++y) {
+    const auto row = static_cast<std::size_t>(clip.y - p.destination.y) + y;
+    const auto* in = reinterpret_cast<const std::uint8_t*>(pixels.data()) + row * stride +
+                     static_cast<std::size_t>(clip.x - p.destination.x) * 4;
+    auto* out = reinterpret_cast<std::uint8_t*>(canvas) +
+                static_cast<std::size_t>(clip.y + static_cast<std::int32_t>(y)) * canvas_stride +
+                static_cast<std::size_t>(clip.x) * 4;
+    for (std::uint32_t x = 0; x < clip.width; ++x, in += 4, out += 4) {
+      const unsigned keep = 255u - in[3];
+      for (int c = 0; c < 3; ++c) {
+        out[c] = static_cast<std::uint8_t>(std::min(255u, in[c] + (out[c] * keep + 127u) / 255u));
+      }
+    }
+  }
+}
+
 }  // namespace
 
 std::vector<Placement> plan_canvas(Size canvas, const CanvasScene& scene,
@@ -299,9 +320,29 @@ std::vector<Placement> plan_canvas(Size canvas, const CanvasScene& scene,
     }
     const Rect destination = fit_centered(*source, pixel_box(canvas, layer.rect));
     if (clip_to(canvas, destination).width == 0) continue;
-    out.push_back({layer.slot, destination});
+    out.push_back({layer.slot, destination, nullptr});
   }
   return out;
+}
+
+Size box_size(Size canvas, const LayerRect& rect) {
+  const Rect box = pixel_box(canvas, rect);
+  return {box.width, box.height};
+}
+
+void place_overlay(std::vector<Placement>& plan, Size canvas, const LayerRect& rect,
+                   const VideoFrame& picture) {
+  if (!is_valid(rect) || !is_valid_frame(picture) || picture.format != PixelFormat::Bgra8 ||
+      picture.planes[0].offset != 0 || picture.planes[0].stride != picture.width * 4) {
+    return;
+  }
+  const Rect box = pixel_box(canvas, rect);
+  const Rect destination{
+      box.x + (static_cast<std::int32_t>(box.width) - static_cast<std::int32_t>(picture.width)) / 2,
+      box.y + (static_cast<std::int32_t>(box.height) - static_cast<std::int32_t>(picture.height)) / 2,
+      picture.width, picture.height};
+  if (clip_to(canvas, destination).width == 0) return;
+  plan.push_back({SourceSlot::Screen, destination, picture.storage});
 }
 
 bool is_valid_frame(const VideoFrame& f) noexcept {
@@ -345,6 +386,10 @@ VideoFrame Compositor::compose(const std::vector<Placement>& plan, const VideoFr
   for (std::size_t i = 3; i < bytes.size(); i += 4) bytes[i] = std::byte{255};
 
   for (const Placement& p : plan) {
+    if (p.overlay) {
+      blend(p, clip_to(canvas_, p.destination), bytes.data(), stride);
+      continue;
+    }
     const VideoFrame* source = p.slot == SourceSlot::Screen ? screen : camera;
     const Rect clip = clip_to(canvas_, p.destination);
     if (!source || !is_valid_frame(*source) || clip.width == 0) continue;

@@ -1,5 +1,6 @@
 // Input to commands, and pending versus confirmed state.
 
+#include "obsunix/testing/fake_accounts.hpp"
 #include "ui_fixture.hpp"
 
 using namespace obsunix;
@@ -674,4 +675,162 @@ OBSUNIX_TEST(a_chosen_only_location_takes_no_typing) {
   CHECK(!rig.ctl.view().location.enabled);
   CHECK(!rig.has_hit(control(Action::EditLocation)));
   CHECK(rig.has_hit(control(Action::ChooseRecordingFolder)));
+}
+
+OBSUNIX_TEST(the_system_audio_row_captures_an_output_and_sets_its_own_volume) {
+  StudioRig rig;
+  constexpr auto kSlot = SourceSlot::SystemAudio;
+  CHECK(!rig.ctl.view().system_audio.device.active);
+
+  rig.fakes.system_audio.mode = obsunix::testing::FakeCapture::Mode::Succeed;
+  rig.fakes.system_audio.available = {{kSlot, "default", "Default output", ShareKind::Unknown, {}}};
+  rig.click(control(Action::ChooseSource, kSlot));
+  rig.pump();
+  rig.click(control(Action::PickMenuItem, 0));
+  rig.pump();
+  REQUIRE(rig.ctl.view().system_audio.device.active);
+
+  rig.focus_on(control(Action::SystemGain));
+  rig.key(Key::Left);
+  rig.pump();
+  rig.click(control(Action::ToggleSystemMute));
+  rig.pump();
+  CHECK_EQ(rig.ctl.snapshot().scene.system_audio, (MicSettings{0.95f, true}));
+  CHECK_EQ(rig.ctl.snapshot().scene.mic, MicSettings{});
+
+  rig.click(control(Action::RemoveSource, kSlot));
+  rig.pump();
+  CHECK(!rig.ctl.view().system_audio.device.active);
+}
+
+OBSUNIX_TEST(a_text_overlay_is_written_placed_by_dragging_and_removed) {
+  StudioRig rig;
+  const auto overlays = [&] { return rig.ctl.snapshot().scene.active_scene()->overlays; };
+
+  rig.click(control(Action::AddTextOverlay));
+  rig.ctl.text_input("Starting soon");
+  rig.click(control(Action::OverlayColor, static_cast<std::int64_t>(TextColor::Orange)));
+  rig.click(control(Action::SaveOverlay));
+  rig.pump();
+  REQUIRE_EQ(overlays().size(), std::size_t{1});
+  CHECK_EQ(overlays()[0].content, std::string("Starting soon"));
+  CHECK(overlays()[0].color == TextColor::Orange);
+  const auto id = overlays()[0].id;
+  // The new overlay is the selection: the arrows move it, not a source layer.
+  const auto before = overlays()[0].box(CanvasId::Horizontal).rect;
+  const auto screen = rig.ctl.snapshot().scene.active_scene()->canvas(CanvasId::Horizontal);
+  rig.focus_on(control(Action::Canvas, CanvasId::Horizontal));
+  rig.key(Key::Up);
+  rig.pump();
+  CHECK(overlays()[0].box(CanvasId::Horizontal).rect.y < before.y);
+  CHECK(rig.ctl.snapshot().scene.active_scene()->canvas(CanvasId::Horizontal) == screen);
+
+  rig.click(control(Action::ToggleOverlay, id));
+  rig.pump();
+  CHECK(!overlays()[0].box(CanvasId::Horizontal).visible);
+  CHECK(overlays()[0].box(CanvasId::Vertical).visible);
+
+  rig.click(control(Action::EditOverlay, id));
+  rig.click(control(Action::DeleteOverlay));
+  rig.pump();
+  CHECK(overlays().empty());
+}
+
+OBSUNIX_TEST(an_image_overlay_keeps_the_copy_the_host_makes) {
+  int asked = 0;
+  StudioHooks hooks;
+  hooks.choose_image = [&] { ++asked; };
+  hooks.import_image = [](const std::filesystem::path& file) {
+    return file.extension() == ".png" ? "/data/copy" / file.filename() : std::filesystem::path{};
+  };
+  StudioRig rig(std::move(hooks));
+  const auto overlays = [&] { return rig.ctl.snapshot().scene.active_scene()->overlays; };
+
+  rig.click(control(Action::AddImageOverlay));
+  rig.click(control(Action::BrowseImage));
+  CHECK_EQ(asked, 1);
+  rig.ctl.image_chosen("/home/me/notes.txt");
+  rig.redraw();
+  rig.click(control(Action::SaveOverlay));
+  rig.pump();
+  CHECK(overlays().empty());
+  REQUIRE(rig.ctl.view().overlay_editor.has_value());  // stays open and says why
+
+  rig.click(control(Action::BrowseImage));
+  rig.ctl.image_chosen("/home/me/logo.png");
+  rig.redraw();
+  rig.click(control(Action::SaveOverlay));
+  rig.pump();
+  REQUIRE_EQ(overlays().size(), std::size_t{1});
+  CHECK_EQ(overlays()[0].content, std::string("/data/copy/logo.png"));
+  CHECK_EQ(rig.ctl.view().overlays.rows.at(0).name, std::string("logo.png"));
+}
+
+OBSUNIX_TEST(signing_in_sends_the_credentials_and_never_shows_the_secret) {
+  obsunix::testing::FakeAccounts accounts;
+  std::vector<std::string> opened;
+  StudioHooks hooks;
+  hooks.accounts = &accounts;
+  hooks.open_uri = [&](const std::string& url) { opened.push_back(url); };
+  StudioRig rig(std::move(hooks));
+
+  rig.click(control(Action::BroadcastTab, std::int64_t{1}));
+  rig.click(control(Action::OpenAccounts));
+  rig.click(control(Action::AccountsPlatform, Platform::YouTube));
+  rig.click(control(Action::FieldClientId));
+  rig.type("my-client");
+  rig.click(control(Action::FieldClientSecret));
+  rig.type("s3cret");
+  const auto view = rig.ctl.view();
+  REQUIRE(view.accounts_dialog && view.accounts_dialog->client_secret);
+  CHECK(view.accounts_dialog->client_secret->text.find("s3cret") == std::string::npos);
+  rig.key(Key::Enter);
+  REQUIRE_EQ(accounts.calls.size(), std::size_t{2});
+  CHECK_EQ(accounts.calls[0], std::string("YouTube configure my-client s3cret"));
+  CHECK_EQ(accounts.calls[1], std::string("YouTube sign_in"));
+
+  auto& youtube = accounts.account(Platform::YouTube);
+  youtube.sign_in = SignInState::WaitingForUser;
+  youtube.user_code = "WXYZ";
+  youtube.verification_url = "https://www.google.com/device";
+  accounts.publish();
+  CHECK(rig.ctl.poll_accounts());
+  rig.redraw();
+  rig.click(control(Action::OpenVerification));
+  REQUIRE_EQ(opened.size(), std::size_t{1});
+  CHECK_EQ(opened[0], std::string("https://www.google.com/device"));
+}
+
+OBSUNIX_TEST(a_signed_in_account_edits_the_title_and_turns_its_chat_on) {
+  obsunix::testing::FakeAccounts accounts;
+  auto& twitch = accounts.account(Platform::Twitch);
+  twitch.sign_in = SignInState::SignedIn;
+  twitch.user_name = "someone";
+  twitch.title = "Old";
+  twitch.category = "Art";
+  StudioHooks hooks;
+  hooks.accounts = &accounts;
+  StudioRig rig(std::move(hooks));
+
+  rig.click(control(Action::BroadcastTab, std::int64_t{1}));
+  CHECK(!rig.has_hit(control(Action::ToggleChat, Platform::YouTube)));  // not signed in
+  rig.click(control(Action::ToggleChat, Platform::Twitch));
+  CHECK_EQ(accounts.calls.back(), std::string("Twitch chat on"));
+
+  rig.click(control(Action::OpenAccounts));
+  rig.click(control(Action::FieldStreamTitle));
+  rig.type("er news");
+  // A reply from the platform does not overwrite what is being typed.
+  twitch.title = "Changed elsewhere";
+  accounts.publish();
+  rig.ctl.poll_accounts();
+  rig.redraw();
+  rig.click(control(Action::UpdateStreamInfo));
+  CHECK_EQ(accounts.calls.back(), std::string("Twitch set_stream_info Older news|"));
+}
+
+OBSUNIX_TEST(a_studio_without_accounts_shows_no_chat) {
+  StudioRig rig;
+  CHECK(!rig.ctl.view().chat.has_value());
+  CHECK(!rig.has_hit(control(Action::BroadcastTab, std::int64_t{1})));
 }

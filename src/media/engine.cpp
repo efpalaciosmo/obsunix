@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -41,6 +42,12 @@ bool valid_video(std::uint32_t width, std::uint32_t height, std::uint32_t fps) {
 
 // A preview the UI has not taken for this long is not being watched.
 constexpr std::uint32_t kUnwatchedAfterSeconds = 2;
+
+// An overlay ready to be drawn on one canvas.
+struct ReadyOverlay {
+  LayerRect rect;
+  VideoFrame picture;
+};
 
 // One encode graph. Owned by the tick thread; `fault` is set by GStreamer.
 struct EncoderSlot {
@@ -86,6 +93,9 @@ struct MediaEngine::Impl {
         timeline(c.audio_sample_rate, c.audio_chunk_frames,
                  c.audio_sample_rate * c.audio_prefill_ms / 1000,
                  c.audio_sample_rate * c.audio_max_buffer_ms / 1000),
+        system_timeline(c.audio_sample_rate, c.audio_chunk_frames,
+                        c.audio_sample_rate * c.audio_prefill_ms / 1000,
+                        c.audio_sample_rate * c.audio_max_buffer_ms / 1000),
         encoders(select_encoders(c.video_encoder, c.audio_encoder)) {
     apply_preset(scene, Layout::ScreenOnly);
   }
@@ -93,17 +103,61 @@ struct MediaEngine::Impl {
   MediaConfig cfg;
   Clock& clock;
   Canvas canvases[2];  // indexed by canvas_index()
-  AudioTimeline timeline;
+  AudioTimeline timeline;         // microphone
+  AudioTimeline system_timeline;  // what the computer plays
+  AudioTimeline* audio_timeline(SourceSlot slot) {
+    if (slot == SourceSlot::Microphone) return &timeline;
+    if (slot == SourceSlot::SystemAudio) return &system_timeline;
+    return nullptr;
+  }
   std::expected<EncoderInfo, Reason> encoders;
   std::unique_ptr<PacketRouter> router;
 
   // ---- scene and sources ----
   std::mutex src_mutex;
   Scene scene;
+  std::vector<ReadyOverlay> overlays[2];  // of `scene`, by canvas_index()
   std::optional<VideoFrame> frames[2];  // Screen, Camera
-  SessionId active[3];
-  std::uint64_t retired[3] = {0, 0, 0};  // sessions <= this value are never adopted
+  SessionId active[kSlotCount];
+  std::uint64_t retired[kSlotCount] = {};  // sessions <= this value are never adopted
   std::atomic<std::uint64_t> rejected{0};
+
+  // ---- overlay pictures (the caller's thread, under overlay_mutex) ----
+  std::mutex overlay_mutex;
+  std::shared_ptr<OverlayRasterizer> rasterizer;
+  Scene overlay_scene;            // what the pictures are drawn for
+  Size overlay_canvas[2];         // and at which canvas sizes
+  std::map<std::string, std::optional<VideoFrame>> drawn;  // the pictures in use
+
+  // Draws the overlays of `overlay_scene` and hands them to the tick thread.
+  // Pictures that did not change are not drawn again.
+  void draw_overlays() {
+    std::vector<ReadyOverlay> ready[2];
+    std::map<std::string, std::optional<VideoFrame>> used;
+    for (const Overlay& o : overlay_scene.overlays) {
+      for (auto canvas : kAllCanvases) {
+        const auto i = canvas_index(canvas);
+        const OverlayBox& box = o.box(canvas);
+        if (!rasterizer || !box.visible || !is_valid(box.rect)) continue;
+        const Size size = box_size(overlay_canvas[i], box.rect);
+        const std::string key = std::to_string(static_cast<int>(o.kind)) + '/' +
+                                std::to_string(static_cast<int>(o.color)) + '/' +
+                                std::to_string(o.backdrop) + '/' + std::to_string(size.width) +
+                                'x' + std::to_string(size.height) + '/' + o.content;
+        auto found = used.find(key);
+        if (found == used.end()) {
+          const auto before = drawn.find(key);
+          found = used.emplace(key, before != drawn.end() ? before->second
+                                                          : rasterizer->render(o, size))
+                      .first;
+        }
+        if (found->second) ready[i].push_back({box.rect, *found->second});
+      }
+    }
+    drawn = std::move(used);
+    std::lock_guard lock(src_mutex);
+    for (std::size_t i = 0; i < 2; ++i) overlays[i] = std::move(ready[i]);
+  }
 
   // ---- timeline driver ----
   std::mutex tick_mutex;
@@ -244,6 +298,7 @@ struct MediaEngine::Impl {
 
   struct Inputs {
     Scene scene;
+    std::vector<ReadyOverlay> overlays[2];
     std::optional<VideoFrame> screen, camera;
   };
 
@@ -261,11 +316,15 @@ struct MediaEngine::Impl {
       c.result = {};
       return;
     }
-    const auto plan = plan_canvas(c.compositor.canvas(), in.scene.canvas(c.id), size_of(in.screen),
-                                  size_of(in.camera));
+    auto plan = plan_canvas(c.compositor.canvas(), in.scene.canvas(c.id), size_of(in.screen),
+                            size_of(in.camera));
+    for (const ReadyOverlay& o : in.overlays[canvas_index(c.id)]) {
+      place_overlay(plan, c.compositor.canvas(), o.rect, o.picture);
+    }
     // Only the sources that are drawn count: a hidden camera does not redo the canvas.
     std::shared_ptr<const FrameStorage> screen, camera;
     for (const Placement& p : plan) {
+      if (p.overlay) continue;  // a changed overlay already changes the plan
       if (p.slot == SourceSlot::Screen) screen = in.screen->storage;
       else camera = in.camera->storage;
     }
@@ -305,6 +364,18 @@ struct MediaEngine::Impl {
     if (c.video.pipeline) c.video.pipeline->push_video(f, at);
   }
 
+  // The sum of two chunks of the same shape, clamped.
+  static AudioBlock mix(AudioBlock a, const AudioBlock& b) {
+    const auto first = a.interleaved();
+    const auto second = b.interleaved();
+    auto sum = std::make_shared<std::vector<float>>(first.begin(), first.end());
+    for (std::size_t n = 0; n < sum->size() && n < second.size(); ++n) {
+      (*sum)[n] = std::clamp((*sum)[n] + second[n], -1.0f, 1.0f);
+    }
+    a.samples = std::move(sum);
+    return a;
+  }
+
   // ---- one step of the media clock ----
   MediaTime advance(MediaTime now) {
     std::lock_guard tick(tick_mutex);
@@ -319,13 +390,13 @@ struct MediaEngine::Impl {
     auto audio_pts = [&](std::int64_t m) { return MediaTime(scale_ns(m * chunk, rate)); };
 
     // Audio first, so an output's sound never waits behind video work.
-    // One chunk per audio period; silence when the mic has nothing.
+    // One chunk per audio period; silence where a source has nothing.
     {
       const std::int64_t complete = count_in(rel.count(), rate) / chunk;
       if (complete - next_audio > kMaxAudioCatchup) next_audio = complete - 1;
       while (rel >= audio_pts(next_audio + 1)) {
         const MediaTime at = audio_pts(next_audio);
-        AudioBlock block = timeline.pull(origin + at);
+        AudioBlock block = mix(timeline.pull(origin + at), system_timeline.pull(origin + at));
         if (audio.pipeline) audio.pipeline->push_audio(block, at);
         ++next_audio;
       }
@@ -343,6 +414,7 @@ struct MediaEngine::Impl {
       {
         std::lock_guard lock(src_mutex);
         in.scene = scene;
+        for (std::size_t c = 0; c < 2; ++c) in.overlays[c] = overlays[c];
         in.screen = frames[0];
         in.camera = frames[1];
       }
@@ -387,6 +459,8 @@ std::expected<std::unique_ptr<MediaEngine>, Reason> MediaEngine::create(
     return std::unexpected(Reason{ErrorKind::Rejected, "invalid media configuration"});
   }
   auto impl = std::make_unique<Impl>(config, clock, horizontal, vertical);
+  impl->overlay_canvas[0] = {config.width, config.height};
+  impl->overlay_canvas[1] = {config.height, config.width};
   Impl* raw = impl.get();
   PacketRouter::Hooks hooks;
   hooks.keyframe_wanted = [raw](CanvasId canvas) {
@@ -461,7 +535,8 @@ std::expected<void, Reason> MediaEngine::set_video(std::uint32_t width, std::uin
     return std::unexpected(Reason{ErrorKind::Rejected, "invalid video settings"});
   }
   Impl& i = *impl_;
-  std::lock_guard tick(i.tick_mutex);
+  std::lock_guard overlays(i.overlay_mutex);
+  std::unique_lock tick(i.tick_mutex);
   if (i.cfg.width == width && i.cfg.height == height && i.cfg.fps == fps &&
       i.cfg.video_bitrate_kbps == bitrate_kbps) {
     return {};
@@ -484,12 +559,28 @@ std::expected<void, Reason> MediaEngine::set_video(std::uint32_t width, std::uin
   }
   // The frame clock keeps its origin; count it again at the new rate.
   if (i.started) i.next_video = count_in((i.clock.now() - i.origin).count(), fps) + 1;
+  tick.unlock();  // drawing must not hold up the media clock
+  i.overlay_canvas[0] = {width, height};
+  i.overlay_canvas[1] = {height, width};
+  i.draw_overlays();
   return {};
 }
 
 void MediaEngine::set_scene(const Scene& scene) {
-  std::lock_guard lock(impl_->src_mutex);
-  impl_->scene = scene;
+  std::lock_guard overlays(impl_->overlay_mutex);
+  {
+    std::lock_guard lock(impl_->src_mutex);
+    impl_->scene = scene;
+  }
+  impl_->overlay_scene = scene;
+  impl_->draw_overlays();
+}
+
+void MediaEngine::set_overlay_rasterizer(std::shared_ptr<OverlayRasterizer> rasterizer) {
+  std::lock_guard overlays(impl_->overlay_mutex);
+  impl_->rasterizer = std::move(rasterizer);
+  impl_->drawn.clear();
+  impl_->draw_overlays();
 }
 
 void MediaEngine::set_layout(Layout layout) {
@@ -502,6 +593,9 @@ Layout MediaEngine::layout() const {
   return impl_->scene.layout;
 }
 void MediaEngine::set_mic_settings(MicSettings mic) { impl_->timeline.set_mic(mic); }
+void MediaEngine::set_system_audio_settings(MicSettings settings) {
+  impl_->system_timeline.set_mic(settings);
+}
 
 void MediaEngine::activate_source(SourceSlot slot, SessionId session) {
   Impl& i = *impl_;
@@ -512,7 +606,7 @@ void MediaEngine::activate_source(SourceSlot slot, SessionId session) {
     changed = i.active[s] != session;
     i.active[s] = session;
   }
-  if (changed && slot == SourceSlot::Microphone) i.timeline.reset();
+  if (AudioTimeline* audio = i.audio_timeline(slot); changed && audio) audio->reset();
 }
 
 void MediaEngine::clear_source(SourceSlot slot, SessionId session) {
@@ -523,14 +617,14 @@ void MediaEngine::clear_source(SourceSlot slot, SessionId session) {
     if (i.active[s] != session) return;
     i.active[s] = {};
     i.retired[s] = std::max(i.retired[s], session.value);
-    if (slot != SourceSlot::Microphone) i.frames[s].reset();
+    if (has_picture(slot)) i.frames[s].reset();
   }
-  if (slot == SourceSlot::Microphone) i.timeline.reset();
+  if (AudioTimeline* audio = i.audio_timeline(slot)) audio->reset();
 }
 
 void MediaEngine::on_video_frame(SourceSlot slot, SessionId session, const VideoFrame& frame) {
   Impl& i = *impl_;
-  if (slot == SourceSlot::Microphone || !is_valid_frame(frame)) {
+  if (!has_picture(slot) || !is_valid_frame(frame)) {
     i.rejected.fetch_add(1, std::memory_order_relaxed);
     return;
   }
@@ -549,9 +643,14 @@ void MediaEngine::on_video_frame(SourceSlot slot, SessionId session, const Video
   i.frames[s] = frame;
 }
 
-void MediaEngine::on_audio_block(SessionId session, const AudioBlock& block) {
+void MediaEngine::on_audio_block(SourceSlot slot, SessionId session, const AudioBlock& block) {
   Impl& i = *impl_;
-  const auto s = slot_index(SourceSlot::Microphone);
+  AudioTimeline* audio = i.audio_timeline(slot);
+  if (!audio) {
+    i.rejected.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  const auto s = slot_index(slot);
   {
     std::lock_guard lock(i.src_mutex);
     if (!i.active[s]) {
@@ -565,7 +664,7 @@ void MediaEngine::on_audio_block(SessionId session, const AudioBlock& block) {
       return;
     }
   }
-  i.timeline.push(block);
+  audio->push(block);
 }
 
 void MediaEngine::attach(OutputKind output, PacketSink& sink) { impl_->router->attach(output, sink); }
@@ -611,6 +710,7 @@ MediaStats MediaEngine::stats() const {
   s.layout = layout();
   s.mic = i.timeline.mic();
   s.audio = i.timeline.stats();
+  s.system_audio = i.system_timeline.stats();
   s.recording = i.router->stats(OutputKind::Recording);
   s.streaming = i.router->stats(OutputKind::Streaming);
   return s;

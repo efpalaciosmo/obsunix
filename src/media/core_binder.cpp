@@ -10,6 +10,7 @@ void CoreMediaBinder::apply_scene(const SceneState& scene) {
     engine_.set_layout(scene.layout);
   }
   engine_.set_mic_settings(scene.mic);
+  engine_.set_system_audio_settings(scene.system_audio);
 }
 
 void CoreMediaBinder::apply_video(const VideoSettings& video) {

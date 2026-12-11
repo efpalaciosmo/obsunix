@@ -51,6 +51,7 @@ struct SourceState {
 struct SceneState {
   Layout layout = Layout::ScreenOnly;  // the active scene's preset
   MicSettings mic;                     // shared by every scene
+  MicSettings system_audio;            // likewise
   std::vector<Scene> scenes;           // in user order; never empty in a core
   SceneId active;                      // the scene being composed
 
@@ -126,7 +127,7 @@ struct DestinationState {
 struct Snapshot {
   std::uint64_t sequence = 0;
   SceneState scene;
-  std::array<SourceState, 3> sources;
+  std::array<SourceState, kSlotCount> sources;
   RecordingState recording;
   std::vector<DestinationState> destinations;
   // Between StartBroadcast and StopBroadcast, whatever each destination does.

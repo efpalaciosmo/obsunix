@@ -4,7 +4,12 @@
 #include <filesystem>
 #include <fstream>
 
+#ifdef OBSUNIX_APP_HAVE_OVERLAYS
+#include <cairo.h>
+#endif
+
 #include "composition.hpp"
+#include "overlay_images.hpp"
 #include "obsunix/testing/headless_client.hpp"
 #include "obsunix/testing/mini_test.hpp"
 #include "scene_store.hpp"
@@ -52,7 +57,13 @@ OBSUNIX_TEST(scenes_and_their_composition_are_still_there_after_reopening) {
     client.issue(SetLayer{live, CanvasId::Vertical, SourceSlot::Camera,
                           {0.125f, -0.25f, 0.75f, 0.5f}, false});
     client.issue(SetLayerOnTop{live, CanvasId::Vertical, SourceSlot::Screen, true});
+    client.issue(AddOverlay{live, OverlayKind::Text, "  En directo: caf\xC3\xA9 y C++  ",
+                            TextColor::Orange, false});
+    client.issue(AddOverlay{live, OverlayKind::Image, "/home/me/my logo.png"});
+    const auto logo = client.state().scene.find(live)->overlays.back().id;
+    client.issue(SetOverlayBox{live, CanvasId::Vertical, logo, {0.5f, 0.0f, 0.25f, 0.125f}, false});
     saved = client.state().scene;
+    REQUIRE_EQ(saved.find(live)->overlays.size(), 2u);
   }
   auto app = open_app(file);
   const auto restored = app->core().snapshot().scene;
@@ -70,3 +81,25 @@ OBSUNIX_TEST(a_damaged_scene_file_is_kept_aside) {
   auto app = open_app(file);
   CHECK_EQ(app->core().snapshot().scene.scenes.size(), 1u);
 }
+
+#ifdef OBSUNIX_APP_HAVE_OVERLAYS
+OBSUNIX_TEST(a_chosen_image_is_copied_and_other_files_are_refused) {
+  Folder folder;
+  REQUIRE(!folder.path.empty());
+  const auto original = folder.path / "logo.png";
+  cairo_surface_t* picture = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
+  REQUIRE(cairo_surface_write_to_png(picture, original.c_str()) == CAIRO_STATUS_SUCCESS);
+  cairo_surface_destroy(picture);
+
+  const auto kept = import_overlay_image(original, folder.path / "data");
+  REQUIRE(!kept.empty());
+  CHECK(kept.filename() == "logo.png");
+  std::filesystem::remove(original);
+  CHECK(std::filesystem::exists(kept));
+
+  const auto text = folder.path / "notes.png";
+  std::ofstream(text) << "this only pretends to be a picture, it is plain text";
+  CHECK(import_overlay_image(text, folder.path / "data").empty());
+  CHECK(import_overlay_image(folder.path / "missing.png", folder.path / "data").empty());
+}
+#endif

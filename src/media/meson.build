@@ -51,3 +51,30 @@ if have_gstreamer
 else
   message('GStreamer development files not found: building the media engine without the encoder (tests/media runs the pure tests only)')
 endif
+
+# Overlay pictures: text (Pango) and images (PNG through cairo, JPEG through
+# libjpeg-turbo). Without Pango overlays are saved and edited but not drawn.
+overlay_pango = dependency('pangocairo', required: false)
+if overlay_pango.found()
+  overlay_deps = [overlay_pango]
+  overlay_args = []
+  overlay_jpeg = dependency('libturbojpeg', required: false)
+  if overlay_jpeg.found()
+    overlay_deps += overlay_jpeg
+    overlay_args += '-DOBSUNIX_OVERLAYS_HAVE_JPEG'
+  endif
+  obsunix_overlay_lib = static_library(
+    'obsunix-overlays',
+    'overlay_raster.cpp',
+    include_directories: [obsunix_inc, media_inc],
+    dependencies: [obsunix_media_core_dep] + overlay_deps,
+    cpp_args: overlay_args,
+  )
+  obsunix_overlay_dep = declare_dependency(
+    link_with: obsunix_overlay_lib,
+    include_directories: media_inc,
+    dependencies: [obsunix_media_core_dep] + overlay_deps,
+  )
+else
+  message('pangocairo missing: overlays will not be drawn')
+endif

@@ -16,6 +16,9 @@
 #ifdef OBSUNIX_APP_HAVE_MEDIA
 #include "obsunix/media/core_binder.hpp"
 #endif
+#ifdef OBSUNIX_APP_HAVE_OVERLAYS
+#include "obsunix/media/overlay_raster.hpp"
+#endif
 
 namespace obsunix::app {
 namespace {
@@ -56,6 +59,8 @@ struct Composition::Impl {
   std::unique_ptr<CaptureAdapter> screen;
   std::unique_ptr<CaptureAdapter> camera;
   std::unique_ptr<CaptureAdapter> microphone;
+  std::unique_ptr<CaptureAdapter> system_audio;
+  std::function<std::optional<float>()> system_level;
   std::function<std::optional<float>()> mic_level;  // set when the microphone has a level
   std::unique_ptr<RecordingAdapter> recording;
   std::unique_ptr<StreamingAdapter> streaming;
@@ -111,6 +116,11 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
                                              &m.vertical_preview);
     if (engine) {
       m.engine = std::move(*engine);
+#ifdef OBSUNIX_APP_HAVE_OVERLAYS
+      m.engine->set_overlay_rasterizer(media::make_overlay_rasterizer());
+#else
+      m.notes.push_back("overlays: not drawn (pangocairo was missing)");
+#endif
       video_sink = m.engine.get();
       audio_sink = m.engine.get();
       distributor = m.engine.get();
@@ -134,10 +144,13 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
     deps.portal = o.portal;
     deps.receivers = o.receivers;
     deps.sink = m.feed.get();
+    if (o.parent_window) deps.parent_window = [parent = o.parent_window] { return parent->get(); };
     m.screen = screencast::make_screencast_adapter(std::move(deps));
   } else {
+    std::function<std::string()> parent;
+    if (o.parent_window) parent = [parent = o.parent_window] { return parent->get(); };
     m.screen = screencast::make_desktop_screencast_adapter(m.feed.get(), *m.clock,
-                                                           m.capture_rate.value());
+                                                           m.capture_rate.value(), parent);
   }
 
   auto stub = [&](const char* what) -> std::unique_ptr<CaptureAdapter> {
@@ -146,27 +159,36 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
   };
   // A factory wins; otherwise the desktop's own device (P2) when it is built
   // and allowed; otherwise a stand-in that says why.
-  auto make_capture = [&](auto& factory, bool microphone_slot,
+  auto make_capture = [&](auto& factory, SourceSlot slot,
                           const char* what) -> std::unique_ptr<CaptureAdapter> {
     if (!o.desktop_backends) return stub(what);
     if (factory) return factory(*m.feed, *m.feed);
 #ifdef OBSUNIX_APP_HAVE_DEVICES
     if (o.desktop_devices) {
-      if (microphone_slot) return devices::make_desktop_microphone_adapter(*m.feed, *m.clock);
+      if (slot == SourceSlot::Microphone) {
+        return devices::make_desktop_microphone_adapter(*m.feed, *m.clock);
+      }
+      if (slot == SourceSlot::SystemAudio) {
+        return devices::make_desktop_system_audio_adapter(*m.feed, *m.clock);
+      }
       return devices::make_desktop_camera_adapter(
           *m.feed, *m.clock, devices::CameraOptions{o.camera_flip_horizontal});
     }
 #else
-    (void)microphone_slot;
+    (void)slot;
 #endif
     return stub(what);
   };
-  m.camera = make_capture(o.make_camera, false, "Camera");
-  m.microphone = make_capture(o.make_microphone, true, "Microphone");
+  m.camera = make_capture(o.make_camera, SourceSlot::Camera, "Camera");
+  m.microphone = make_capture(o.make_microphone, SourceSlot::Microphone, "Microphone");
+  m.system_audio = make_capture(o.make_system_audio, SourceSlot::SystemAudio, "System audio");
 #ifdef OBSUNIX_APP_HAVE_DEVICES
   // Any P2 adapter, built here or injected, can report the input level.
   if (auto* mic = dynamic_cast<devices::DeviceAdapter*>(m.microphone.get())) {
     m.mic_level = [mic] { return mic->level(); };
+  }
+  if (auto* system = dynamic_cast<devices::DeviceAdapter*>(m.system_audio.get())) {
+    m.system_level = [system] { return system->level(); };
   }
 #endif
 
@@ -201,7 +223,9 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
   SavedScenes saved;
   if (!o.scene_file.empty()) saved = load_scenes(o.scene_file);
   m.core = std::make_unique<Core>(
-      CoreAdapters{*m.screen, *m.camera, *m.microphone, *recording, *streaming}, *m.clock,
+      CoreAdapters{*m.screen, *m.camera, *m.microphone, *recording, *streaming,
+                   m.system_audio.get()},
+      *m.clock,
       std::move(saved.scenes), saved.active);
   if (!o.scene_file.empty()) {
     m.scene_store = std::make_unique<SceneStore>(o.scene_file);
@@ -253,6 +277,7 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
     };
     m.notes.push_back(device_note("camera", static_cast<bool>(o.make_camera)));
     m.notes.push_back(device_note("microphone", static_cast<bool>(o.make_microphone)));
+    m.notes.push_back(device_note("system audio", static_cast<bool>(o.make_system_audio)));
     m.notes.push_back(o.make_recording ? "recording: integrated"
                                        : "recording: not integrated (packet P4 is missing)");
     m.notes.push_back(o.make_streaming ? "streaming: integrated"
@@ -264,6 +289,10 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
 
 std::optional<float> Composition::mic_level() const {
   return impl_->mic_level ? impl_->mic_level() : std::nullopt;
+}
+
+std::optional<float> Composition::system_level() const {
+  return impl_->system_level ? impl_->system_level() : std::nullopt;
 }
 
 Composition::~Composition() {

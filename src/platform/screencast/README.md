@@ -50,7 +50,8 @@ An optional third argument, a shared atomic frame rate, caps what the compositor
 - Frames are requested as BGRx, BGRA, RGBx, or RGBA. Linear DMA-BUFs are mapped and copied into CPU memory; plain memory (`SPA_DATA_MemPtr`/`MemFd`) follows the same copy path. The receiver keeps at most one spare allocation for the current frame size. A copy can outlive the PipeWire buffer and is reusable only after every consumer releases it. For BGRx and RGBx the fourth byte is padding (`StreamFormat::padding_alpha`), which composition ignores. Cropping and cursor metadata are not applied; the cursor is embedded when the portal supports it.
 - `pts` is the buffer header timestamp (CLOCK_MONOTONIC, the same timeline as `SteadyClock`); a buffer without one is stamped with `clock.now()` on arrival. Conversion onto the shared media timeline remains P3's.
 - When several frames are queued, only the newest is delivered.
-- `PortalRequest::parent_window` is empty until the shell can supply a window identifier (P6/P8).
+- The studio window exports itself with xdg-foreign and the adapter reads that identifier at every
+  open, so the picker opens over the studio. It is empty on a compositor without xdg-foreign.
 
 ## Tests
 

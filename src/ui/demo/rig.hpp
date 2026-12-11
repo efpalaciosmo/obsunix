@@ -14,8 +14,12 @@
 #include "controller.hpp"
 #include "frame.hpp"
 #include "obsunix/obsunix.hpp"
+#include "obsunix/testing/fake_accounts.hpp"
 #include "obsunix/testing/fakes.hpp"
 #include "raster.hpp"
+#ifdef OBSUNIX_DEMO_OVERLAYS
+#include "obsunix/media/overlay_raster.hpp"
+#endif
 
 namespace obsunix::ui::demo {
 
@@ -101,6 +105,34 @@ inline VideoFrame compose_canvas(const Snapshot& snap, CanvasId canvas, double t
         }
       }
     }
+#ifdef OBSUNIX_DEMO_OVERLAYS
+    static const auto rasterizer = media::make_overlay_rasterizer();
+    std::vector<media::Placement> plan;
+    for (const auto& o : scene->overlays) {
+      const auto& box = o.box(canvas);
+      if (!box.visible) continue;
+      if (const auto picture = rasterizer->render(o, media::box_size({w, h}, box.rect))) {
+        media::place_overlay(plan, {w, h}, box.rect, *picture);
+      }
+    }
+    for (const auto& p : plan) {
+      const auto pixels = p.overlay->bytes();
+      for (std::uint32_t y = 0; y < p.destination.height; ++y) {
+        for (std::uint32_t x = 0; x < p.destination.width; ++x) {
+          const int cx = p.destination.x + static_cast<int>(x);
+          const int cy = p.destination.y + static_cast<int>(y);
+          if (cx < 0 || cy < 0 || cx >= static_cast<int>(w) || cy >= static_cast<int>(h)) continue;
+          const auto* in = pixels.data() + (std::size_t{y} * p.destination.width + x) * 4;
+          auto* out = data.data() + (static_cast<std::size_t>(cy) * w + static_cast<std::size_t>(cx)) * 4;
+          const unsigned keep = 255u - std::to_integer<unsigned>(in[3]);
+          for (int c = 0; c < 3; ++c) {
+            out[c] = static_cast<std::byte>(std::min(
+                255u, std::to_integer<unsigned>(in[c]) + std::to_integer<unsigned>(out[c]) * keep / 255u));
+          }
+        }
+      }
+    }
+#endif
   }
   VideoFrame f;
   f.width = w;
@@ -113,6 +145,7 @@ inline VideoFrame compose_canvas(const Snapshot& snap, CanvasId canvas, double t
 }
 
 struct Rig {
+  FakeAccounts accounts;  // before the controller, which reads it
   FakeBackends fakes;
   Core core;
   PreviewMailbox mailbox;
@@ -126,9 +159,16 @@ struct Rig {
   std::optional<VideoFrame> preview;
   std::optional<VideoFrame> vertical;
 
+  StudioHooks with_accounts(StudioHooks hooks) {
+    hooks.accounts = &accounts;
+    hooks.open_uri = [](const std::string&) {};
+    return hooks;
+  }
+
   explicit Rig(StudioHooks hooks = {})
       : core(fakes.adapters(), fakes.clock),
-        ctl([this](Command c) { return core.submit(std::move(c)); }, fakes.clock, std::move(hooks)),
+        ctl([this](Command c) { return core.submit(std::move(c)); }, fakes.clock,
+            with_accounts(std::move(hooks))),
         font(Font::open(theme_font())) {
     core.subscribe(ctl);
     fakes.screen.available = {};
@@ -136,6 +176,8 @@ struct Rig {
                               device(SourceSlot::Camera, "cam:usb", "Logitech BRIO")};
     fakes.microphone.available = {device(SourceSlot::Microphone, "mic:usb", "Blue Yeti"),
                                   device(SourceSlot::Microphone, "mic:builtin", "Built-in Audio")};
+    fakes.system_audio.available = {
+        device(SourceSlot::SystemAudio, "default", "Default output")};
     pump();
   }
 
@@ -160,9 +202,10 @@ struct Rig {
   // Core-side scripting: these go straight to the core as a P7 integration or
   // backend would, not through the UI.
   void open(SourceSlot slot, std::string label, ShareKind kind = ShareKind::Unknown) {
-    auto& cap = slot == SourceSlot::Screen ? fakes.screen
-                : slot == SourceSlot::Camera ? fakes.camera
-                                             : fakes.microphone;
+    auto& cap = slot == SourceSlot::Screen        ? fakes.screen
+                : slot == SourceSlot::Camera      ? fakes.camera
+                : slot == SourceSlot::SystemAudio ? fakes.system_audio
+                                                  : fakes.microphone;
     cap.mode = FakeCapture::Mode::Manual;
     core.submit(SelectSource{slot, slot == SourceSlot::Screen ? std::nullopt
                                                               : std::optional<std::string>("dev")});

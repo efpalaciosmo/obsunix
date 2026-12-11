@@ -379,7 +379,7 @@ OBSUNIX_TEST(engine_runs_on_its_own_thread_against_the_steady_clock) {
     AudioBlock b;
     b.frame_count = 480;
     b.samples = s;
-    engine->on_audio_block(kMicSession, b);
+    engine->on_audio_block(SourceSlot::Microphone, kMicSession, b);
     if (tick++ % 3 == 0) engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(640, 360, kRed));
     if (preview.take()) ++previews;
     next += milliseconds(10);
@@ -471,4 +471,90 @@ OBSUNIX_TEST(binder_applies_scene_and_source_state_from_the_core) {
   client.issue(RemoveSource{SourceSlot::Camera});
   rig.run(milliseconds(100));
   CHECK(is_color(pixel(*rig.preview.take(), 160, 90), 0x000000));
+}
+
+OBSUNIX_TEST(system_audio_is_mixed_with_the_microphone_at_its_own_volume) {
+  Rig rig;
+  rig.mic_amplitude = 0.2f;
+  CollectingSink sink;
+  rig.engine->attach(OutputKind::Recording, sink);
+  rig.engine->activate_source(SourceSlot::Screen, kScreenSession);
+  rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(640, 360, kRed));
+  rig.engine->activate_source(SourceSlot::Microphone, kMicSession);
+  constexpr SessionId kSystem{21};
+  rig.engine->activate_source(SourceSlot::SystemAudio, kSystem);
+
+  // The system plays the microphone's tone in phase, so the two amplitudes add.
+  std::uint64_t played = 0;
+  const auto play = [&] {
+    auto s = std::make_shared<std::vector<float>>();
+    for (int i = 0; i < 480; ++i) {
+      const float v = 0.4f * static_cast<float>(
+          std::sin(2 * 3.14159265358979 * 440.0 * double(played++) / 48000.0));
+      s->push_back(v);
+      s->push_back(v);
+    }
+    AudioBlock b;
+    b.frame_count = 480;
+    b.samples = s;
+    rig.engine->on_audio_block(SourceSlot::SystemAudio, kSystem, b);
+  };
+  rig.run(seconds(2), play);
+  rig.engine->set_system_audio_settings({1.0f, true});
+  rig.run(seconds(2), play);
+  rig.engine->stop();
+
+  const auto audio = decode_audio(sink.packets());
+  CHECK(audio.rms(0.5, 1.5) > 0.39);  // 0.6 peak
+  CHECK(audio.rms(0.5, 1.5) < 0.46);
+  CHECK(audio.rms(2.7, 3.7) > 0.12);  // muted: only the 0.2 peak of the mic
+  CHECK(audio.rms(2.7, 3.7) < 0.16);
+  CHECK_EQ(rig.engine->stats().audio.underruns, 0u);
+}
+
+namespace {
+// A solid opaque picture filling the box it is asked for, counting the calls.
+class SolidRasterizer final : public OverlayRasterizer {
+ public:
+  std::optional<VideoFrame> render(const Overlay&, Size box) override {
+    ++renders;
+    return solid(box.width, box.height, kGreen);
+  }
+  int renders = 0;
+};
+}  // namespace
+
+OBSUNIX_TEST(overlays_are_drawn_once_and_follow_their_scene) {
+  Rig rig;
+  const auto rasterizer = std::make_shared<SolidRasterizer>();
+  rig.engine->set_overlay_rasterizer(rasterizer);
+  Scene scene;
+  apply_preset(scene, Layout::ScreenOnly);
+  Overlay o;
+  o.id = OverlayId{1};
+  o.content = "hello";
+  o.box(CanvasId::Horizontal) = {{0.0f, 0.0f, 0.5f, 0.5f}, true};
+  o.box(CanvasId::Vertical) = {{0.0f, 0.0f, 0.5f, 0.5f}, false};
+  scene.overlays.push_back(o);
+  rig.engine->set_scene(scene);
+  rig.engine->set_scene(scene);  // unchanged: nothing is drawn again
+  CHECK_EQ(rasterizer->renders, 1);
+
+  rig.run(milliseconds(100));
+  auto frame = rig.preview.take();
+  REQUIRE(frame.has_value());
+  const auto at = [&](std::uint32_t x, std::uint32_t y) {
+    const auto* p = reinterpret_cast<const std::uint8_t*>(frame->plane_bytes(0).data()) +
+                    std::size_t{y} * frame->planes[0].stride + std::size_t{x} * 4;
+    return std::array<int, 3>{p[2], p[1], p[0]};
+  };
+  CHECK(at(40, 40) == (std::array<int, 3>{0, 255, 0}));
+  CHECK(at(250, 150) == (std::array<int, 3>{0, 0, 0}));
+
+  scene.overlays.clear();
+  rig.engine->set_scene(scene);
+  rig.run(milliseconds(100));
+  frame = rig.preview.take();
+  REQUIRE(frame.has_value());
+  CHECK(at(40, 40) == (std::array<int, 3>{0, 0, 0}));
 }

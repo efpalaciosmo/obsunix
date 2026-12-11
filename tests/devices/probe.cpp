@@ -1,6 +1,7 @@
 // Manual host check for packet P2 (not a registered test).
 //
 //   obsunix-devices-probe mic [seconds]      list microphones, open one, show its level
+//   obsunix-devices-probe system [seconds]   the same for what an output plays
 //   obsunix-devices-probe camera [seconds]   list cameras, open one (the desktop may ask
 //                                            for permission), count frames
 //   obsunix-devices-probe mic <device id>    open that device instead of the default
@@ -33,7 +34,7 @@ struct Counting final : VideoSink, AudioSink {
       if (!dump_path.empty()) write_ppm(f);
     }
   }
-  void on_audio_block(SessionId, const AudioBlock& b) override {
+  void on_audio_block(SourceSlot, SessionId, const AudioBlock& b) override {
     std::lock_guard l(mu);
     ++blocks;
     audio_frames += b.frame_count;
@@ -92,8 +93,9 @@ struct Events final : CaptureEvents {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 2 || (std::strcmp(argv[1], "mic") && std::strcmp(argv[1], "camera"))) {
-    std::puts("usage: obsunix-devices-probe mic|camera [seconds | device id]");
+  if (argc < 2 || (std::strcmp(argv[1], "mic") && std::strcmp(argv[1], "system") &&
+                   std::strcmp(argv[1], "camera"))) {
+    std::puts("usage: obsunix-devices-probe mic|system|camera [seconds | device id]");
     return 2;
   }
   const bool camera = !std::strcmp(argv[1], "camera");
@@ -111,11 +113,15 @@ int main(int argc, char** argv) {
   const auto support = devices::backend_support();
   std::printf("built with pipewire=%d portal=%d\n", support.pipewire, support.portal);
   SteadyClock clock;
-  const SourceSlot slot = camera ? SourceSlot::Camera : SourceSlot::Microphone;
+  const bool system = !std::strcmp(argv[1], "system");
+  const SourceSlot slot = camera   ? SourceSlot::Camera
+                          : system ? SourceSlot::SystemAudio
+                                   : SourceSlot::Microphone;
   devices::CameraOptions camera_options;
   for (int i = 2; i < argc; ++i) camera_options.flip_horizontal |= !std::strcmp(argv[i], "--flip");
-  auto adapter = camera ? devices::make_desktop_camera_adapter(sink, clock, camera_options)
-                        : devices::make_desktop_microphone_adapter(sink, clock);
+  auto adapter = camera   ? devices::make_desktop_camera_adapter(sink, clock, camera_options)
+                 : system ? devices::make_desktop_system_audio_adapter(sink, clock)
+                          : devices::make_desktop_microphone_adapter(sink, clock);
 
   for (const auto& d : adapter->list_sources(slot)) {
     std::printf("  device: %-60s %s\n", d.device_id.c_str(), d.label.c_str());

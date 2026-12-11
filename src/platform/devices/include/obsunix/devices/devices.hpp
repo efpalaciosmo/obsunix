@@ -30,6 +30,9 @@ struct CameraOptions {
 };
 
 std::unique_ptr<DeviceAdapter> make_desktop_microphone_adapter(AudioSink& sink, const Clock& clock);
+// What the computer plays: the monitor of an output (PipeWire sink).
+std::unique_ptr<DeviceAdapter> make_desktop_system_audio_adapter(AudioSink& sink,
+                                                                 const Clock& clock);
 std::unique_ptr<DeviceAdapter> make_desktop_camera_adapter(VideoSink& sink, const Clock& clock,
                                                            CameraOptions options = {});
 

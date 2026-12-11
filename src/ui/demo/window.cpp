@@ -36,6 +36,9 @@ int run_demo_window(bool deny_screen) {
                             Rig::device(SourceSlot::Camera, "cam:usb", "Logitech BRIO")};
   fakes.microphone.available = {Rig::device(SourceSlot::Microphone, "mic:usb", "Blue Yeti"),
                                 Rig::device(SourceSlot::Microphone, "mic:builtin", "Built-in Audio")};
+  fakes.system_audio.mode = FakeCapture::Mode::Succeed;
+  fakes.system_audio.available = {
+      Rig::device(SourceSlot::SystemAudio, "default", "Default output")};
 
   Core core(fakes.adapters(), clock);
   PreviewMailbox mailbox;

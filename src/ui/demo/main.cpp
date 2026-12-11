@@ -38,9 +38,11 @@ void base_scene(Rig& r) {
   r.open(SourceSlot::Screen, "Terminal \xE2\x80\x94 obsunix", ShareKind::Window);
   r.open(SourceSlot::Camera, "Integrated Camera");
   r.open(SourceSlot::Microphone, "Blue Yeti");
+  r.open(SourceSlot::SystemAudio, "Default output");
   r.core.submit(SetLayout{Layout::ScreenWithCameraOverlay});
   r.pump();
   r.ctl.set_mic_level(0.55f);
+  r.ctl.set_system_level(0.35f);
 }
 
 // "Empezamos pronto" (camera only) and "En directo" (screen with the camera on
@@ -91,6 +93,60 @@ std::vector<Scenario> scenarios() {
          base_scene(r);
          two_scenes(r);
          r.feed_preview(1.5);
+       }},
+      {"overlays", "a text and a second line over the picture, the first selected",
+       [](Rig& r) {
+         base_scene(r);
+         const auto scene = r.ctl.snapshot().scene.active;
+         r.core.submit(AddOverlay{scene, OverlayKind::Text, "Live from my desk", TextColor::White, true});
+         r.core.submit(AddOverlay{scene, OverlayKind::Text, "@obsunix", TextColor::Orange, false});
+         r.core.submit(AddOverlay{scene, OverlayKind::Image, "/nowhere/channel logo.png"});
+         r.pump();
+         const auto first = r.ctl.snapshot().scene.active_scene()->overlays.front().id;
+         r.click(control(Action::SelectOverlay, first));
+         r.feed_preview(1.5);
+       }},
+      {"overlay-editor", "writing a text overlay",
+       [](Rig& r) {
+         base_scene(r);
+         r.click(control(Action::AddTextOverlay));
+         r.ctl.text_input("Starting soon");
+         r.feed_preview(1.5);
+       }},
+      {"chat", "live, reading the Twitch chat",
+       [](Rig& r) {
+         base_scene(r);
+         r.go_live();
+         auto& twitch = r.accounts.account(Platform::Twitch);
+         twitch.sign_in = SignInState::SignedIn;
+         twitch.user_name = "obsunix";
+         twitch.chat = ChatLink::Connected;
+         r.accounts.state.chat = {
+             {1, Platform::Twitch, "ana_m", "hello from Madrid!", false, "1", "ana_m"},
+             {2, Platform::Twitch, "Bo", "the new overlay looks great, how long did it take you to set it all up?", false, "2", "bo"},
+             {3, Platform::Twitch, "obsunix", "about five minutes", true, "3", "obsunix"},
+         };
+         r.accounts.publish();
+         r.ctl.poll_accounts();
+         r.click(control(Action::BroadcastTab, std::int64_t{1}));
+         r.feed_preview(3.0);
+       }},
+      {"sign-in", "waiting for the Twitch code to be entered",
+       [](Rig& r) {
+         auto& twitch = r.accounts.account(Platform::Twitch);
+         twitch.sign_in = SignInState::WaitingForUser;
+         twitch.user_code = "ABCD-1234";
+         twitch.verification_url = "https://www.twitch.tv/activate";
+         r.accounts.publish();
+         r.ctl.poll_accounts();
+         r.click(control(Action::BroadcastTab, std::int64_t{1}));
+         r.click(control(Action::OpenAccounts));
+       }},
+      {"sign-in-youtube", "the YouTube application credentials",
+       [](Rig& r) {
+         r.click(control(Action::BroadcastTab, std::int64_t{1}));
+         r.click(control(Action::OpenAccounts));
+         r.click(control(Action::AccountsPlatform, Platform::YouTube));
        }},
       {"vertical-editing", "editing the vertical canvas, camera selected",
        [](Rig& r) {

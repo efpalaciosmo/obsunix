@@ -25,6 +25,7 @@
 #include "controller.hpp"
 #include "draw.hpp"
 #include "obsunix/core.hpp"
+#include "obsunix/parent_window.hpp"
 #include "obsunix/preview.hpp"
 
 namespace obsunix::ui {
@@ -37,9 +38,14 @@ struct StudioConfig {
   StudioHooks hooks;
   // Polled while the window redraws; the microphone's input level in 0..1.
   std::function<std::optional<float>()> mic_level;
+  // The same for the system audio.
+  std::function<std::optional<float>()> system_level;
   // Where the media engine publishes the vertical canvas. Null: the studio
   // draws the vertical layer boxes without a picture. Must outlive run_studio.
   PreviewMailbox* vertical_preview = nullptr;
+  // Filled with the window's portal identifier while the window is up (empty on
+  // a compositor without xdg-foreign). Null: nobody needs it.
+  ParentWindow* parent_window = nullptr;
 };
 
 struct StudioExit {

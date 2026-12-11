@@ -1,6 +1,6 @@
 # P7 — Application integration
 
-Composition root and entry point. Contract revision used: `obsunix-contract/3`.
+Composition root and entry point. Contract revision used: `obsunix-contract/4`.
 
 ## Integrated now
 
@@ -8,11 +8,14 @@ Composition root and entry point. Contract revision used: `obsunix-contract/3`.
 | --- | --- | --- |
 | P1 screen capture | `make_desktop_screencast_adapter` (or injected portal/PipeWire backends) as `CoreAdapters::screen` | `composition.cpp` |
 | P3 media engine | frames and blocks in via `SourceFeed`, scene and sources via `CoreMediaBinder`, one preview mailbox per canvas, engine as `PacketDistributor` | `composition.cpp` |
-| P2 camera and microphone | Desktop adapters with PipeWire; microphone level feeds the studio meter | `composition.cpp` |
+| P2 camera, microphone and system audio | Desktop adapters with PipeWire; both audio levels feed the studio meters | `composition.cpp` |
+| Overlays | The Pango rasterizer is given to the engine; a chosen image is copied to `$XDG_DATA_HOME/obsunix/overlays/` so the scene keeps working when the original moves | `composition.cpp`, `overlay_images.cpp` |
+| Accounts and chat | `accounts::make_accounts` with the keyring, only for the studio window (`src/platform/accounts`) | `bootstrap.cpp`, `secret_keys.cpp` |
+| Desktop dialogs | The window exports its surface (`xdg-foreign`) so the screen picker and the file choosers open over the studio | `ParentWindow`, `studio_window.cpp` |
 | P4 recording | `recording::make_recording` writes the shared encoder's output to Matroska | `bootstrap.cpp` |
 | P5 streaming | `streaming::make_rtmp_streaming` runs one session per destination, each subscribed to its canvas | `bootstrap.cpp` |
 | Saved scenes | `SceneStore` loads before the core is built and saves on every scene change, to `$XDG_CONFIG_HOME/obsunix/scenes.conf` (the app's own directory in the Flatpak) | `scene_store.cpp` |
-| Saved settings | `SettingsStore` restores video settings, microphone volume and mute (not the chosen devices), the recording folder and the destinations from `settings.conf` next to the scenes (mode 0600) and saves each change. Stream keys never go into that file: they go to the desktop keyring through libsecret (`org.obsunix.StreamKey`), from a thread of their own, and come back with `RestoreStreamKey`. Without a keyring the destination is kept and its key typed again | `settings_store.cpp`, `secret_keys.cpp` |
+| Saved settings | `SettingsStore` restores video settings, microphone and system audio volume and mute (not the chosen devices), the recording folder and the destinations from `settings.conf` next to the scenes (mode 0600) and saves each change. Stream keys never go into that file: they go to the desktop keyring through libsecret (`org.obsunix.StreamKey`), from a thread of their own, and come back with `RestoreStreamKey`. Without a keyring the destination is kept and its key typed again | `settings_store.cpp`, `secret_keys.cpp` |
 | Recording folder | Until the user chooses one, the XDG Videos folder if it is writable. In the Flatpak the folder can only be chosen (Browse), not typed: the sandbox sees nothing else, so a typed path could be a temporary one | `bootstrap.cpp` |
 | P6 studio | `run_studio(core, clock, preview, config)` with `config.vertical_preview`; `open_folder` hook via `xdg-open` | `bootstrap.cpp` |
 
@@ -70,5 +73,9 @@ Run `packaging/flatpak/build.sh` and `tests/packaging/check.sh` for the installe
 
 7. Mute the microphone and select **Start broadcast**: the check names it, **Cancel** stays off air. Close and reopen: the microphone is still muted.
 8. Start the studio from a terminal, record, and press Ctrl+C: the window closes by itself and the file plays to the end.
+9. Open the screen picker and both file choosers: each belongs to the studio window.
+10. Play something, capture system audio, and record while speaking: both are heard, each slider and mute acts on its own, and headphones or a second output can be chosen.
+11. Add a text (with accents and an emoji) and a PNG logo with transparency. Move and resize them on both canvases, record, and compare the file with the preview. Close and reopen: they are still there.
+12. With your own application credentials, sign in to Twitch and YouTube, change a title and see it on the platform, and read both chats during a private or test broadcast. Delete a message from the platform and see it leave the studio. Close and reopen: still signed in. Sign out.
 
 These desktop steps require a person at the picker and an authorized recording folder. Use a synthetic stream key with the controlled endpoint.

@@ -30,6 +30,8 @@ struct CoreAdapters {
   CaptureAdapter& microphone;
   RecordingAdapter& recording;
   StreamingAdapter& streaming;
+  // Optional: without it, selecting system audio fails as unavailable.
+  CaptureAdapter* system_audio = nullptr;
 };
 
 // Scene state, source and output coordination, commands, and event delivery.

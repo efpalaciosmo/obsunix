@@ -8,7 +8,7 @@
 namespace obsunix::media {
 
 // Keeps a MediaEngine in step with the core's state: the active scene's layers
-// on both canvases, the video settings, mic gain and mute, and which capture session is current for
+// on both canvases, the video settings, audio gain and mute, and which capture session is current for
 // each slot. Subscribe it to the core (Core::subscribe) and pump the core as
 // usual; it runs on the core thread and only calls the engine's thread-safe
 // setters.
@@ -31,7 +31,7 @@ class CoreMediaBinder final : public StateObserver {
   void apply_video(const VideoSettings& video);
 
   MediaEngine& engine_;
-  std::array<SessionId, 3> active_{};
+  std::array<SessionId, kSlotCount> active_{};
 };
 
 }  // namespace obsunix::media

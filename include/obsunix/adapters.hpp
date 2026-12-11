@@ -149,11 +149,13 @@ class VideoSink {
                               const VideoFrame& frame) = 0;
 };
 
-// Blocks arrive raw; the media engine applies MicSettings (apply_mic_settings).
+// Blocks arrive raw; the media engine applies the slot's MicSettings
+// (apply_mic_settings) and mixes the microphone with the system audio.
 class AudioSink {
  public:
   virtual ~AudioSink() = default;
-  virtual void on_audio_block(SessionId session, const AudioBlock& block) = 0;
+  virtual void on_audio_block(SourceSlot slot, SessionId session,
+                              const AudioBlock& block) = 0;
 };
 
 enum class OutputKind : std::uint8_t { Recording, Streaming };

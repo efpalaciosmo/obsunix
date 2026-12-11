@@ -61,7 +61,7 @@ struct Rig {
         b.pts = clock.now();
         b.frame_count = 480;
         b.samples = s;
-        engine->on_audio_block(kMic, b);
+        engine->on_audio_block(SourceSlot::Microphone, kMic, b);
         if (tick++ % 3 == 0) {
           engine->on_video_frame(SourceSlot::Screen, kScreen,
                                  obsunix::testing::make_test_video_frame(640, 360, PixelFormat::Bgra8,

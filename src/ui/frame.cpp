@@ -17,11 +17,13 @@ constexpr float kStatusH = 28;
 constexpr float kPad = 12;
 constexpr float kRadius = 10;
 constexpr float kLayoutBarH = 36;
-constexpr float kSourcesH = 204;
+constexpr float kSourcesH = 242;
 constexpr float kLayersH = 238;
+constexpr float kShortLayersH = 206;  // without the two hint lines
 constexpr float kSceneRowH = 30;
 constexpr float kDestinationRowH = 52;
 constexpr float kPagerH = 24;
+constexpr float kRowEnd = 34;  // of an audio row, for its remove button
 constexpr float kVideoH = 62;
 // Below this a source column cannot hold two worded buttons.
 constexpr float kNarrowColumn = 160;
@@ -56,10 +58,15 @@ class Builder {
     const float center_x = kMargin + left_w + kGap;
     const float right_x = center_x + center_w + kGap;
 
-    // Left column: scenes and the layers of the canvas being edited.
-    const float scenes_h = std::max(150.0f, content_h - kLayersH - kGap);
+    // Left column: scenes, their overlays, and the layers of the canvas being
+    // edited.
+    const float layers_h = content_h < 700 ? kShortLayersH : kLayersH;
+    const float rest = content_h - layers_h - 2 * kGap;
+    const float overlays_h = std::floor(std::clamp(rest * 0.45f, 144.0f, 250.0f));
+    const float scenes_h = std::max(150.0f, rest - overlays_h);
     scenes_card({kMargin, kMargin, left_w, scenes_h});
-    layers_card({kMargin, kMargin + scenes_h + kGap, left_w, kLayersH});
+    overlays_card({kMargin, kMargin + scenes_h + kGap, left_w, overlays_h});
+    layers_card({kMargin, kMargin + scenes_h + overlays_h + 2 * kGap, left_w, layers_h});
 
     // Center: presets, both canvases, sources and audio.
     layout_bar({center_x, kMargin, center_w, kLayoutBarH});
@@ -86,8 +93,12 @@ class Builder {
       editor(W, H);
     } else if (v_.prompt) {
       prompt(W, H);
+    } else if (v_.overlay_editor) {
+      overlay_editor(W, H);
     } else if (v_.video_dialog) {
       video_dialog(W, H);
+    } else if (v_.accounts_dialog) {
+      accounts_dialog(W, H);
     } else if (v_.menu) {
       menu();
     }
@@ -304,6 +315,98 @@ class Builder {
     }
   }
 
+  void overlays_card(Rect r) {
+    card(r, "OVERLAYS");
+    const float x = r.x + kPad - 2;
+    const float w = r.w - 2 * (kPad - 2);
+    const auto& panel = v_.overlays;
+    const float buttons_y = r.bottom() - 10 - 28;
+    const float half = (w - 6) / 2;
+    button(control(Action::AddTextOverlay), {x, buttons_y, half, 28}, panel.add_text);
+    button(control(Action::AddImageOverlay), {x + half + 6, buttons_y, half, 28}, panel.add_image);
+
+    const float top = r.y + 30;
+    float area = buttons_y - 6 - top;
+    const std::size_t count = panel.rows.size();
+    if (count == 0) {
+      paragraph(panel.empty_text, {x + 2, top, w - 4, area}, kTextDim, kSmall, 3);
+      return;
+    }
+    const float row_h = 28, step = row_h + 3;
+    const auto fit = [&](float room) {
+      return static_cast<std::size_t>(std::max(1.0f, std::floor((room + 3) / step)));
+    };
+    auto per_page = fit(area);
+    const bool paged = count > per_page;
+    if (paged) {
+      area -= kPagerH + 3;
+      per_page = fit(area);
+    }
+    const std::size_t first = paged ? std::min(panel.anchor / per_page * per_page, count - per_page) : 0;
+    const std::size_t last = std::min(count, first + per_page);
+    float y = top;
+    for (std::size_t i = first; i < last; ++i, y += step) {
+      const auto& row = panel.rows[i];
+      const ControlId name = control(Action::SelectOverlay, row.id);
+      toggle(control(Action::ToggleOverlay, row.id), {x, y, 34, row_h}, row.toggle);
+      const Rect box{x + 40, y, w - 40 - 56, row_h};
+      fill(box, hovered(name) ? kRaisedHover : kRaised.with_alpha(row.selected ? 255 : 90), 7);
+      if (row.selected) fill({box.x, box.y + 6, 3, box.h - 12}, kAccent, 1.5f);
+      text(row.name, {box.x + 10, box.y, box.w - 14, box.h},
+           row.toggle.active ? (row.selected ? kAccentText : kText) : kTextDim, kFont, row.selected);
+      if (focused(name)) focus_ring(box, 7);
+      add_hit(name, box);
+      button(control(Action::EditOverlay, row.id), {x + w - 52, y, 52, row_h}, row.edit);
+    }
+    if (paged) {
+      pager(Action::ScrollOverlays, {x, buttons_y - 6 - kPagerH, w, kPagerH}, first, last,
+            first >= per_page ? first - per_page : 0, count);
+    }
+  }
+
+  void overlay_editor(float W, float H) {
+    const auto& e = *v_.overlay_editor;
+    const bool is_text = e.kind == OverlayKind::Text;
+    const Rect r = modal_panel(W, H, 480, is_text ? 360 : 236);
+    const float x = r.x + 20;
+    const float w = r.w - 40;
+    text(e.title, {x, r.y + 18, w, 26}, kText, 17, true);
+    const float browse_w = e.browse ? 108 : 0;
+    field(control(Action::FieldOverlay), {x, r.y + 52, w - browse_w, 52}, e.content);
+    if (e.browse) {
+      button(control(Action::BrowseImage), {x + w - 100, r.y + 70, 100, 32}, *e.browse);
+    }
+    float y = r.y + 112;
+    if (is_text) {
+      const auto row = [&](const char* title) {
+        text(title, {x, y, w, 16}, kTextDim, kSmall);
+        fill({x, y + 18, w, 34}, kWindow, 8);
+      };
+      row("Color");
+      const float third = (w - 6) / static_cast<float>(kTextColors.size());
+      for (std::size_t i = 0; i < kTextColors.size(); ++i) {
+        const TextColor c = kTextColors[i];
+        segment(control(Action::OverlayColor, static_cast<std::int64_t>(c)),
+                {x + 3 + third * static_cast<float>(i), y + 21, third, 28},
+                c == TextColor::White ? "White" : c == TextColor::Orange ? "Orange" : "Black",
+                e.color == c);
+      }
+      y += 62;
+      row("Background");
+      const float half = (w - 6) / 2;
+      segment(control(Action::OverlayBackdrop, 1), {x + 3, y + 21, half, 28}, "Plate", e.backdrop);
+      segment(control(Action::OverlayBackdrop, 0), {x + 3 + half, y + 21, half, 28}, "None",
+              !e.backdrop);
+      y += 62;
+    }
+    paragraph(e.hint, {x, y, w, 2 * kLine}, kTextDim, kSmall, 2);
+
+    const float by = r.bottom() - 18 - 34;
+    button(control(Action::SaveOverlay), {r.right() - 20 - 100, by, 100, 34}, e.save, Style::Primary);
+    button(control(Action::CancelOverlay), {r.right() - 20 - 100 - 10 - 100, by, 100, 34}, e.cancel);
+    if (e.remove) button(control(Action::DeleteOverlay), {x, by, 100, 34}, *e.remove, Style::Danger);
+  }
+
   void layers_card(Rect r) {
     card(r, "LAYERS");
     const float x = r.x + kPad - 2;
@@ -341,8 +444,10 @@ class Builder {
     y += 36;
     button(control(Action::FillLayer), {x, y, w, 28}, panel.fill);
     y += 32;
-    text("Drag on the preview", {x, y, w, 16}, kTextDisabled, kSmall);
-    text("Arrows move, Shift resizes", {x, y + 15, w, 16}, kTextDisabled, kSmall);
+    if (r.h >= kLayersH) {
+      text("Drag on the preview", {x, y, w, 16}, kTextDisabled, kSmall);
+      text("Arrows move, Shift resizes", {x, y + 15, w, 16}, kTextDisabled, kSmall);
+    }
   }
 
   // The arrow buttons keep their glyph while pending instead of gaining "…".
@@ -412,7 +517,9 @@ class Builder {
          kSmall, true);
 
     fill(area, kPreviewBackdrop);
-    const bool picture = present && c.has_video;
+    const bool overlaid = std::any_of(c.overlays.begin(), c.overlays.end(),
+                                      [](const OverlayView& o) { return o.visible; });
+    const bool picture = present && (c.has_video || overlaid);
     if (picture) frame_.ops.push_back(PreviewSurface{area, static_cast<int>(canvas_index(c.id))});
 
     // Placeholders where a layer has no picture, so the composition can be
@@ -449,25 +556,25 @@ class Builder {
            kSmall, false, TextAlign::Center);
     }
 
+    // The engine draws overlays into the picture; without one, show their boxes.
+    if (!picture) {
+      for (const auto& o : c.overlays) {
+        const Rect box = layer_box(area, o.rect);
+        if (!o.visible || box.w < 1 || box.h < 1) continue;
+        fill(box, kRaised.with_alpha(220));
+        if (box.h >= 12) text(o.name, {box.x + 3, box.y, box.w - 6, box.h}, kText, kSmall, false,
+                              TextAlign::Center);
+      }
+    }
+
     stroke({area.x - 1, area.y - 1, area.w + 2, area.h + 2}, c.editing ? kAccent : kBorder, 1);
 
-    // The selected layer's box and its corners.
+    // The box and corners of what is selected.
     for (const auto& layer : c.layers) {
-      if (!layer.selected) continue;
-      const Rect box = layer_box(area, layer.rect);
-      if (box.w < 1 || box.h < 1) continue;
-      if (!layer.visible) {
-        stroke(box, kTextDim.with_alpha(150), 1);
-        continue;
-      }
-      const Color line = layer.pending ? kAccentText : kAccent;
-      stroke(box, line, 1.5f);
-      const float h = kHandleSize;
-      for (const float hx : {box.x, box.right()}) {
-        for (const float hy : {box.y, box.bottom()}) {
-          fill({hx - h / 2, hy - h / 2, h, h}, line, 2);
-        }
-      }
+      if (layer.selected) selection(area, layer.rect, layer.visible, layer.pending);
+    }
+    for (const auto& o : c.overlays) {
+      if (o.selected) selection(area, o.rect, o.visible, o.pending);
     }
 
     const ControlId id = control(Action::Canvas, c.id);
@@ -475,6 +582,23 @@ class Builder {
                      area.w + 2 * kCanvasHitMargin, area.h + 2 * kCanvasHitMargin};
     if (focused(id)) stroke(grown, kAccent, 2, 6);
     add_hit(id, grown);
+  }
+
+  void selection(Rect area, const LayerRect& rect, bool visible, bool pending) {
+    const Rect box = layer_box(area, rect);
+    if (box.w < 1 || box.h < 1) return;
+    if (!visible) {
+      stroke(box, kTextDim.with_alpha(150), 1);
+      return;
+    }
+    const Color line = pending ? kAccentText : kAccent;
+    stroke(box, line, 1.5f);
+    const float h = kHandleSize;
+    for (const float hx : {box.x, box.right()}) {
+      for (const float hy : {box.y, box.bottom()}) {
+        fill({hx - h / 2, hy - h / 2, h, h}, line, 2);
+      }
+    }
   }
 
   void notice(Rect r) {
@@ -521,18 +645,21 @@ class Builder {
     source_column(v_.screen, {x, r.y + 30, column, 126});
     source_column(v_.camera, {x + column + kGap, r.y + 30, column, 126});
     source_column(v_.mic.device, {x + 2 * (column + kGap), r.y + 30, column, 126});
-    audio_row({x, r.y + 164, w, 32});
+    audio_row({x, r.y + 164, w, 32}, "Mic gain", v_.mic, Action::MicGain, Action::ToggleMute);
+    system_row({x, r.y + 202, w, 32});
   }
 
-  void audio_row(Rect r) {
-    const auto& m = v_.mic;
+  // A volume slider with its level meter, value and mute. `label` is empty when
+  // the caller put something else in its place.
+  void audio_row(Rect r, const char* label, const AudioStripView& m, Action gain, Action mute) {
     fill({r.x, r.y - 5, r.w, 1}, kRaised);
     const float label_w = 70, mute_w = 78, val_w = 48;
-    text("Mic gain", {r.x, r.y + 2, label_w, 28}, kTextDim, kSmall, true);
+    r.w -= kRowEnd;  // both rows leave room for the remove button
+    text(label, {r.x, r.y + 2, label_w, 28}, kTextDim, kSmall, true);
 
     // Gain slider with the level meter under its track.
     const Rect slider{r.x + label_w + 4, r.y + 2, r.w - label_w - mute_w - val_w - 24, 28};
-    const ControlId gid = control(Action::MicGain);
+    const ControlId gid = control(gain);
     const float track_y = slider.y + 8;
     fill({slider.x, track_y, slider.w, 6}, kRaised, 3);
     const float frac = std::clamp(m.gain / m.gain_max, 0.0f, 1.0f);
@@ -556,7 +683,39 @@ class Builder {
 
     text(m.gain_text, {slider.right() + 8, r.y + 2, val_w, 28}, m.gain_pending ? kAccentText : kText,
          kFont, true, TextAlign::Right);
-    button(control(Action::ToggleMute), {r.right() - mute_w, r.y + 2, mute_w, 28}, m.mute);
+    button(control(mute), {r.right() - mute_w, r.y + 2, mute_w, 28}, m.mute);
+  }
+
+  // The system audio is off until asked for: then its row is a volume like the
+  // microphone's, with the output in place of the label.
+  void system_row(Rect r) {
+    const auto& m = v_.system_audio;
+    const auto choose = control(Action::ChooseSource, SourceSlot::SystemAudio);
+    const auto remove = control(Action::RemoveSource, SourceSlot::SystemAudio);
+    Button pick = m.device.choose;
+    if (m.device.active) {
+      audio_row(r, "", m, Action::SystemGain, Action::ToggleSystemMute);
+      pick.label = "System";
+      const Rect box{r.x, r.y + 4, 64, 24};
+      button(choose, box, pick);
+      rects_.push_back({choose, box});
+    } else {
+      fill({r.x, r.y - 5, r.w, 1}, kRaised);
+      text("System", {r.x, r.y + 2, 70, 28}, kTextDim, kSmall, true);
+      pick.label = "Capture\xE2\x80\xA6";
+      const Rect box{r.x + 74, r.y + 2, 96, 28};
+      button(choose, box, pick);
+      rects_.push_back({choose, box});
+      const bool failed = !m.device.detail.empty();
+      text(failed ? m.device.detail : "Not captured",
+           {box.right() + 10, r.y + 2, r.right() - box.right() - 10 - kRowEnd, 28},
+           failed ? tone_color(m.device.detail_tone) : kTextDim, kSmall);
+    }
+    if (m.device.remove.enabled) {
+      Button off = m.device.remove;
+      off.label = "\xC3\x97";
+      button(remove, {r.right() - 28, r.y + 2, 28, 28}, plain(off));
+    }
   }
 
   void video_card(Rect r) {
@@ -675,9 +834,23 @@ class Builder {
       text(b.hint, {x, bottom, w, 18}, kTextDim, kSmall);
     }
     bottom -= 36;
+    float top = r.y + 40;
+    if (v_.chat) {
+      fill({x, top - 2, w, 28}, kWindow, 8);
+      const float half = (w - 4) / 2;
+      segment(control(Action::BroadcastTab, std::int64_t{0}), {x + 2, top, half, 24},
+              "Destinations", !v_.chat->open);
+      segment(control(Action::BroadcastTab, std::int64_t{1}), {x + 2 + half, top, half, 24}, "Chat",
+              v_.chat->open);
+      top += 34;
+      if (v_.chat->open) {
+        button(control(Action::OpenAccounts), {x, bottom, w, 30}, v_.chat->manage);
+        chat({x, top, w, std::max(0.0f, bottom - 8 - top)});
+        return;
+      }
+    }
     button(control(Action::AddDestination), {x, bottom, w, 30}, b.add);
 
-    const float top = r.y + 40;
     float area = bottom - 8 - top;
     if (b.rows.empty()) {
       paragraph(b.empty_text, {x, top, w, std::max(0.0f, area)}, kTextDim, kSmall, 4);
@@ -716,6 +889,99 @@ class Builder {
       pager(Action::ScrollDestinations, {x, bottom - 8 - kPagerH, w, kPagerH}, first, last, previous,
             b.rows.size());
     }
+  }
+
+  // Which chats are read, then the newest messages at the bottom.
+  void chat(Rect r) {
+    const auto& c = *v_.chat;
+    float y = r.y;
+    for (const auto& row : c.accounts) {
+      if (y + 22 > r.bottom()) return;
+      toggle(control(Action::ToggleChat, row.platform), {r.x, y, 34, 22}, row.toggle);
+      text(platform_name(row.platform), {r.x + 42, y, 64, 22}, kText, kSmall, true);
+      text(row.note, {r.x + 108, y, r.w - 108, 22}, tone_color(row.tone), kSmall);
+      y += 26;
+    }
+    fill({r.x, y + 2, r.w, 1}, kRaised);
+    y += 8;
+    const float room = r.bottom() - y;
+    if (room < kLine) return;
+    if (c.lines.empty()) {
+      paragraph(c.empty_text, {r.x, y, r.w, room}, kTextDim, kSmall, 3);
+      return;
+    }
+    // Measure from the newest back until the area is full.
+    struct Block {
+      const ChatLine* line;
+      std::vector<std::string> rows;
+      float height;
+    };
+    std::vector<Block> blocks;
+    float used = 0;
+    for (auto it = c.lines.rbegin(); it != c.lines.rend(); ++it) {
+      auto rows = wrap(width_fn(kSmall, false), it->text, r.w - 10, 4);
+      const float h = kLine * static_cast<float>(rows.size() + 1) + 4;
+      if (used + h > room) break;
+      used += h;
+      blocks.push_back({&*it, std::move(rows), h});
+    }
+    float line_y = r.bottom() - used;
+    for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
+      const ChatLine& line = *it->line;
+      // A mark in the platform's color tells the two chats apart.
+      fill({r.x, line_y + 2, 3, it->height - 8},
+           line.platform == Platform::Twitch ? rgb(0x9146ff) : rgb(0xff4d4d), 1.5f);
+      text(line.author, {r.x + 10, line_y, r.w - 10, kLine}, line.highlighted ? kAccentText : kTextDim,
+           kSmall, true);
+      float ty = line_y + kLine;
+      for (const auto& row : it->rows) {
+        text(row, {r.x + 10, ty, r.w - 10, kLine}, kText, kSmall);
+        ty += kLine;
+      }
+      line_y += it->height;
+    }
+  }
+
+  void accounts_dialog(float W, float H) {
+    const auto& d = *v_.accounts_dialog;
+    const Rect r = modal_panel(W, H, 480, 380);
+    const float x = r.x + 20;
+    const float w = r.w - 40;
+    text("Accounts and title", {x, r.y + 18, w, 26}, kText, 17, true);
+    fill({x, r.y + 52, w, 34}, kWindow, 8);
+    const float half = (w - 6) / 2;
+    for (const auto p : kPlatforms) {
+      segment(control(Action::AccountsPlatform, p),
+              {x + 3 + half * static_cast<float>(platform_index(p)), r.y + 55, half, 28},
+              platform_name(p), d.platform == p);
+    }
+    text(d.status, {x, r.y + 96, w, 18}, tone_color(d.status_tone), kSmall, true);
+    float y = r.y + 120;
+    const auto add_field = [&](Action action, const std::optional<FieldView>& f) {
+      if (!f) return;
+      field(control(action), {x, y, w, 52}, *f);
+      y += 60;
+    };
+    add_field(Action::FieldClientId, d.client_id);
+    add_field(Action::FieldClientSecret, d.client_secret);
+    add_field(Action::FieldStreamTitle, d.title);
+    add_field(Action::FieldStreamCategory, d.category);
+    if (!d.code.empty()) {
+      text(d.url, {x, y, w, 20}, kText, kFont);
+      fill({x, y + 26, w, 52}, kWindow, 8);
+      text(d.code, {x, y + 26, w, 52}, kAccentText, 24, true, TextAlign::Center);
+      y += 86;
+    }
+    paragraph(d.hint, {x, y, w, 3 * kLine + 4}, tone_color(d.hint_tone), kSmall, 3);
+
+    const float by = r.bottom() - 18 - 34;
+    float right = r.right() - 20;
+    if (d.primary) {
+      button(control(d.primary_action), {right - 120, by, 120, 34}, *d.primary, Style::Primary);
+      right -= 130;
+    }
+    button(control(Action::CloseAccounts), {right - 100, by, 100, 34}, d.close);
+    if (d.secondary) button(control(d.secondary_action), {x, by, 110, 34}, *d.secondary);
   }
 
   void destination_row(const DestinationRow& row, Rect r) {

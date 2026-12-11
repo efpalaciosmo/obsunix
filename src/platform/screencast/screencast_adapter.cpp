@@ -262,7 +262,9 @@ class Adapter final : public CaptureAdapter {
       std::lock_guard lock(mu_);
       sessions_[request.session] = session;
     }
-    session->begin(deps_.request);
+    PortalRequest portal_request = deps_.request;
+    if (deps_.parent_window) portal_request.parent_window = deps_.parent_window();
+    session->begin(portal_request);
   }
 
   void close(SessionId id) override {

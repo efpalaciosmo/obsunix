@@ -7,12 +7,14 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "draw.hpp"
+#include "obsunix/accounts.hpp"
 #include "obsunix/state.hpp"
 
 namespace obsunix::ui {
@@ -38,6 +40,21 @@ enum class Action : std::uint8_t {
   SwapLayers,   // arg: SourceSlot (raise it, or lower it if it is on top)
   FillLayer,    // the selected layer
   SetLayout,    // arg: Layout (preset for both canvases of the active scene)
+  // text and image overlays of the active scene
+  SelectOverlay,    // arg: OverlayId
+  ToggleOverlay,    // arg: OverlayId
+  EditOverlay,      // arg: OverlayId
+  AddTextOverlay,
+  AddImageOverlay,
+  ScrollOverlays,   // arg: index of an overlay to show
+  // overlay editor
+  FieldOverlay,
+  OverlayColor,     // arg: TextColor
+  OverlayBackdrop,  // arg: 1 with a plate, 0 without
+  BrowseImage,
+  SaveOverlay,
+  DeleteOverlay,
+  CancelOverlay,
   // sources and audio
   ChooseSource,  // arg: SourceSlot (screen: portal picker; others: device menu)
   RemoveSource,  // arg: SourceSlot (also cancels a pending open)
@@ -45,6 +62,8 @@ enum class Action : std::uint8_t {
   CloseMenu,
   ToggleMute,
   MicGain,  // slider
+  ToggleSystemMute,
+  SystemGain,  // slider
   // recording
   EditLocation,  // text field
   ToggleRecording,
@@ -79,6 +98,21 @@ enum class Action : std::uint8_t {
   SaveDestination,
   DeleteDestination,
   CancelDestination,
+  // chat and platform accounts
+  BroadcastTab,    // arg: 0 destinations, 1 chat
+  ToggleChat,      // arg: Platform
+  OpenAccounts,
+  AccountsPlatform,  // arg: Platform
+  FieldClientId,
+  FieldClientSecret,
+  FieldStreamTitle,
+  FieldStreamCategory,
+  SignIn,
+  CancelSignIn,
+  SignOut,
+  OpenVerification,
+  UpdateStreamInfo,
+  CloseAccounts,
   // other
   DismissNotice,
   KeepOpen,  // close dialog
@@ -97,6 +131,8 @@ constexpr ControlId control(Action a, CanvasId canvas) { return {a, static_cast<
 constexpr ControlId control(Action a, Layout layout) { return {a, static_cast<std::int64_t>(layout)}; }
 constexpr ControlId control(Action a, SceneId id) { return {a, static_cast<std::int64_t>(id.value)}; }
 constexpr ControlId control(Action a, DestinationId id) { return {a, static_cast<std::int64_t>(id.value)}; }
+constexpr ControlId control(Action a, OverlayId id) { return {a, static_cast<std::int64_t>(id.value)}; }
+constexpr ControlId control(Action a, Platform p) { return {a, static_cast<std::int64_t>(p)}; }
 
 // A control's place in the most recently built frame.
 struct Hit {
@@ -152,12 +188,23 @@ struct LayerView {
   std::string note;            // why it has no picture, for the placeholder
 };
 
+// One overlay on one canvas.
+struct OverlayView {
+  OverlayId id;
+  std::string name;
+  LayerRect rect;  // the unconfirmed geometry while it is being edited
+  bool visible = true;
+  bool selected = false;
+  bool pending = false;
+};
+
 struct CanvasView {
   CanvasId id = CanvasId::Horizontal;
   std::string title;
   bool editing = false;
   bool has_video = false;          // a visible layer has an active source
   std::array<LayerView, 2> layers;  // bottom first
+  std::vector<OverlayView> overlays;  // above the layers, bottom first
   std::vector<Badge> uses;          // outputs that show this canvas right now
   std::string caption;              // what viewers of this canvas see
   std::string empty_title;
@@ -182,6 +229,24 @@ struct LayerPanelView {
   Button fill;
 };
 
+// The overlays of the active scene, top first; toggles act on the canvas being
+// edited.
+struct OverlayRow {
+  OverlayId id;
+  std::string name;
+  bool selected = false;
+  Button toggle;
+  Button edit;
+};
+
+struct OverlayPanelView {
+  std::vector<OverlayRow> rows;
+  std::size_t anchor = 0;
+  std::string empty_text;
+  Button add_text;
+  Button add_image;
+};
+
 struct SourceRow {
   SourceSlot slot = SourceSlot::Screen;
   std::string title;
@@ -194,7 +259,8 @@ struct SourceRow {
   bool active = false;
 };
 
-struct MicView {
+// A device with a volume: the microphone or the system audio.
+struct AudioStripView {
   SourceRow device;
   float gain = 1.0f;
   float gain_max = MicSettings::kMaxGain;
@@ -276,6 +342,50 @@ struct BroadcastView {
   std::string hint;
 };
 
+struct ChatLine {
+  Platform platform = Platform::Twitch;
+  std::string author;
+  std::string text;
+  bool highlighted = false;
+};
+
+struct ChatAccountRow {
+  Platform platform = Platform::Twitch;
+  std::string note;
+  Tone tone = Tone::Neutral;
+  Button toggle;  // read this chat
+};
+
+// The second face of the broadcast card, present when the host has accounts.
+struct ChatView {
+  bool open = false;  // shown instead of the destinations
+  std::array<ChatAccountRow, 2> accounts;
+  std::vector<ChatLine> lines;  // oldest first
+  std::string empty_text;
+  Button manage;
+};
+
+// Signing in, and then the stream's title.
+struct AccountsView {
+  Platform platform = Platform::Twitch;
+  SignInState state = SignInState::SignedOut;
+  std::string status;
+  Tone status_tone = Tone::Neutral;
+  std::optional<FieldView> client_id;      // signed out
+  std::optional<FieldView> client_secret;  // signed out, YouTube
+  std::string code;                        // waiting for the user
+  std::string url;
+  std::optional<FieldView> title;     // signed in
+  std::optional<FieldView> category;  // signed in, Twitch
+  std::string hint;
+  Tone hint_tone = Tone::Neutral;
+  std::optional<Button> primary;  // sign in, open the page, or update
+  Action primary_action = Action::None;
+  std::optional<Button> secondary;  // cancel signing in, or sign out
+  Action secondary_action = Action::None;
+  Button close;
+};
+
 // A modal question about a scene: a name, or a removal to confirm.
 struct PromptView {
   std::string title;
@@ -298,6 +408,19 @@ struct EditorView {
   Button save;
   Button cancel;
   std::optional<Button> remove;  // only for an existing destination
+};
+
+struct OverlayEditorView {
+  std::string title;
+  OverlayKind kind = OverlayKind::Text;
+  FieldView content;
+  TextColor color = TextColor::White;
+  bool backdrop = true;
+  std::optional<Button> browse;  // images, when the host can ask for a file
+  std::string hint;
+  Button save;
+  Button cancel;
+  std::optional<Button> remove;  // only for an existing overlay
 };
 
 struct Notice {
@@ -339,14 +462,17 @@ struct StudioView {
   ScenesView scenes;
   std::array<CanvasView, 2> canvases;  // indexed by canvas_index()
   LayerPanelView layers;
+  OverlayPanelView overlays;
   std::array<LayoutOption, 3> layouts;
   SourceRow screen;
   SourceRow camera;
-  MicView mic;
+  AudioStripView mic;
+  AudioStripView system_audio;
   FieldView location;
   VideoView video;
   OutputView recording;
   BroadcastView broadcast;
+  std::optional<ChatView> chat;
   Badge session;               // overall status in the bottom bar
   std::string session_detail;  // right side of the bottom bar
   std::optional<Notice> notice;
@@ -354,11 +480,16 @@ struct StudioView {
   std::optional<MenuView> menu;
   std::optional<PromptView> prompt;
   std::optional<EditorView> editor;
+  std::optional<OverlayEditorView> overlay_editor;
   std::optional<VideoDialogView> video_dialog;
+  std::optional<AccountsView> accounts_dialog;
   std::optional<PreflightView> preflight;
   std::optional<DialogView> dialog;
 
-  bool modal() const { return menu || prompt || editor || video_dialog || preflight || dialog; }
+  bool modal() const {
+    return menu || prompt || editor || overlay_editor || video_dialog || accounts_dialog ||
+           preflight || dialog;
+  }
 };
 
 // ---- UI-local state the view depends on ------------------------------------
@@ -368,17 +499,20 @@ struct PendingFlags {
   std::optional<Layout> layout;
   std::optional<SceneId> scene;
   bool scene_list = false;  // create, duplicate, rename, or remove
-  std::array<bool, 3> layer_toggle{};
+  std::array<bool, kSlotCount> layer_toggle{};
   bool layer_order = false;
   bool mute = false;
-  bool gain = false;
-  std::array<bool, 3> select{};
-  std::array<bool, 3> remove{};
+  bool system_mute = false;
+  bool gain = false;  // of LocalUi::gain_slot
+  std::array<bool, kSlotCount> select{};
+  std::array<bool, kSlotCount> remove{};
   bool recording_start = false;
   bool recording_stop = false;
   std::vector<std::uint64_t> destinations;  // DestinationId values
   bool destination_add = false;
   bool broadcast = false;
+  bool overlay_list = false;  // add, change, or remove
+  OverlayId overlay_toggle;
 };
 
 struct FieldState {
@@ -387,13 +521,19 @@ struct FieldState {
   bool dirty = false;      // edited since last synchronized with core state
 };
 
-// A layer as the user is putting it, until the core has it.
+// A layer or an overlay as the user is putting it, until the core has it.
 struct LayerEdit {
   SceneId scene;
   CanvasId canvas = CanvasId::Horizontal;
   SourceSlot slot = SourceSlot::Screen;
   LayerRect rect;
   bool visible = true;
+  OverlayId overlay;  // set: an overlay, and `slot` is unused
+  // The same thing on the same canvas, wherever it is put.
+  bool same_subject(const LayerEdit& o) const {
+    return scene == o.scene && canvas == o.canvas && overlay == o.overlay &&
+           (overlay || slot == o.slot);
+  }
   bool operator==(const LayerEdit&) const = default;
 };
 
@@ -412,6 +552,24 @@ struct DestinationEditor {
   CanvasId canvas = CanvasId::Horizontal;
 };
 
+struct OverlayEditor {
+  SceneId scene;
+  OverlayId id;  // none: a new overlay
+  OverlayKind kind = OverlayKind::Text;
+  FieldState content;
+  TextColor color = TextColor::White;
+  bool backdrop = true;
+  std::string error;  // why it could not be saved
+};
+
+struct AccountsDialog {
+  Platform platform = Platform::Twitch;
+  FieldState client_id;
+  FieldState client_secret;  // typed only; never rendered
+  FieldState title;
+  FieldState category;
+};
+
 struct LocalUi {
   PendingFlags pending;
   FieldState location;
@@ -422,9 +580,19 @@ struct LocalUi {
   std::size_t destination_anchor = 0;
   std::optional<ScenePrompt> prompt;
   std::optional<DestinationEditor> editor;
+  std::optional<OverlayEditor> overlay_editor;
+  std::optional<OverlayId> overlay;  // chosen overlay; unset: a layer is chosen
+  std::size_t overlay_anchor = 0;
+  bool can_choose_image = false;
+  bool choosing_image = false;
+  std::shared_ptr<const AccountsSnapshot> accounts;  // null: the host has none
+  bool chat_tab = false;
+  std::optional<AccountsDialog> accounts_dialog;
+  bool can_open_uri = false;
   std::optional<float> gain_drag;
+  SourceSlot gain_slot = SourceSlot::Microphone;  // whose volume is being set
   std::optional<SourceSlot> menu;
-  std::array<std::vector<SourceDescriptor>, 3> devices;
+  std::array<std::vector<SourceDescriptor>, kSlotCount> devices;
   bool video_dialog = false;
   std::vector<std::string> preflight;  // not empty: the go-live check is open
   bool typed_location = true;  // false: the recording folder is only chosen
@@ -433,6 +601,7 @@ struct LocalUi {
   bool closing = false;  // outputs are being stopped so the app can exit
   std::optional<Notice> notice;
   std::optional<float> mic_level;
+  std::optional<float> system_level;
   MediaTime now{};
   std::uint64_t preview_drops = 0;
   bool can_open_folder = false;
@@ -448,6 +617,12 @@ std::vector<ControlId> focus_order(const StudioView& view);
 
 // The layer keyboard and pointer editing apply to on the canvas being edited.
 SourceSlot selected_layer(const Snapshot& snapshot, const LocalUi& ui);
+
+// The chosen overlay of the active scene, if the choice is an overlay.
+std::optional<OverlayId> selected_overlay(const Snapshot& snapshot, const LocalUi& ui);
+
+// How an overlay is called in lists: its text, or its image's file name.
+std::string overlay_name(const Overlay& overlay);
 
 // What a broadcast started now would send that the user may not intend: a
 // microphone that is off, muted or silent, or a layer without a picture. Empty

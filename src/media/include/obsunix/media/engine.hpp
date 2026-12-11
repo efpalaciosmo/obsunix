@@ -80,7 +80,8 @@ struct MediaStats {
   std::array<CanvasStats, 2> canvases;    // indexed by canvas_index()
   Layout layout = Layout::ScreenOnly;     // preset of the scene last set
   MicSettings mic;                     // as last set; applied from the next audio chunk
-  AudioStats audio;
+  AudioStats audio;                    // microphone
+  AudioStats system_audio;
   OutputStats recording;
   OutputStats streaming;
 };
@@ -126,6 +127,11 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   void set_layout(Layout layout);
   Layout layout() const;
   void set_mic_settings(MicSettings mic);
+  void set_system_audio_settings(MicSettings settings);
+  // How overlays are drawn; without one they are left out. Set it before the
+  // first scene. Overlays are drawn on the thread that calls set_scene() or
+  // set_video(), not on the media thread.
+  void set_overlay_rasterizer(std::shared_ptr<OverlayRasterizer> rasterizer);
 
   // ---- source lifecycle (call from the code that observes core state) ----
   // Declares the session whose frames or blocks are accepted for `slot`. The
@@ -140,7 +146,7 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
 
   // ---- VideoSink / AudioSink (thread-safe, non-blocking) ----
   void on_video_frame(SourceSlot slot, SessionId session, const VideoFrame& frame) override;
-  void on_audio_block(SessionId session, const AudioBlock& block) override;
+  void on_audio_block(SourceSlot slot, SessionId session, const AudioBlock& block) override;
 
   // ---- PacketDistributor ----
   // attach() is the horizontal canvas. Each canvas has its own video encoder,

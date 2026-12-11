@@ -28,6 +28,9 @@ using SubscriptionId = StrongId<struct SubscriptionTag>;
 // allocates above the highest id it was given.
 using SceneId = StrongId<struct SceneTag>;
 
+// A text or image overlay of a scene; unique within its scene.
+using OverlayId = StrongId<struct OverlayTag>;
+
 // One configured streaming destination. Stable while it is configured; every
 // connection attempt of it gets its own SessionId.
 using DestinationId = StrongId<struct DestinationTag>;

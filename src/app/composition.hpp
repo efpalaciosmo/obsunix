@@ -23,6 +23,7 @@
 #include "obsunix/core.hpp"
 #include "obsunix/media.hpp"
 #include "obsunix/media/engine.hpp"
+#include "obsunix/parent_window.hpp"
 #include "obsunix/preview.hpp"
 #include "obsunix/screencast/portal.hpp"
 #include "obsunix/screencast/stream_receiver.hpp"
@@ -58,6 +59,9 @@ struct CompositionOptions {
   std::shared_ptr<KeyStore> keys;
   std::filesystem::path recording_folder;
 
+  // The studio window, for the screen picker to attach to. Null: no parent.
+  std::shared_ptr<ParentWindow> parent_window;
+
   // The media clock. Null: a SteadyClock owned by the composition.
   Clock* clock = nullptr;
 
@@ -75,6 +79,7 @@ struct CompositionOptions {
   // missing. Output adapters are wrapped by the encoder guard (output_guard.hpp).
   std::function<std::unique_ptr<CaptureAdapter>(VideoSink&, AudioSink&)> make_camera;
   std::function<std::unique_ptr<CaptureAdapter>(VideoSink&, AudioSink&)> make_microphone;
+  std::function<std::unique_ptr<CaptureAdapter>(VideoSink&, AudioSink&)> make_system_audio;
   std::function<std::unique_ptr<RecordingAdapter>(PacketDistributor&)> make_recording;
   std::function<std::unique_ptr<StreamingAdapter>(PacketDistributor&)> make_streaming;
 };
@@ -98,6 +103,8 @@ class Composition {
   // no microphone is open (or the adapter has no level). Cheap; call it from
   // the UI thread while drawing.
   std::optional<float> mic_level() const;
+  // The same for the system audio.
+  std::optional<float> system_level() const;
 
   // Null when this binary has no media engine or it could not start.
   media::MediaEngine* engine();

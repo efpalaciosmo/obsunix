@@ -146,7 +146,7 @@ class Session final : public DeviceListener, public std::enable_shared_from_this
     std::lock_guard lock(mu_);
     if (closed_ || state_ != State::Open) return;
     meter_.feed(block);
-    if (audio_) audio_->on_audio_block(id_, block);
+    if (audio_) audio_->on_audio_block(slot_, id_, block);
   }
 
   void ended(Reason reason) override {
@@ -225,7 +225,7 @@ class Adapter final : public DeviceAdapter {
     auto session = std::make_shared<Session>(deps_.slot, request.session, device, events,
                                              deps_.video, deps_.audio, meter_, live_, reaper_);
     sessions_[request.session.value] = session;
-    if (deps_.slot == SourceSlot::Microphone) meter_.reset();
+    if (!has_picture(deps_.slot)) meter_.reset();
     session->begin(*deps_.backend);
   }
 
@@ -237,7 +237,7 @@ class Adapter final : public DeviceAdapter {
   }
 
   std::optional<float> level() override {
-    if (deps_.slot != SourceSlot::Microphone || live_.load(std::memory_order_relaxed) <= 0) {
+    if (has_picture(deps_.slot) || live_.load(std::memory_order_relaxed) <= 0) {
       return std::nullopt;
     }
     return meter_.read();

@@ -37,6 +37,9 @@ struct LayerHit {
   Handle handle = Handle::Move;
 };
 
+// The corner handle of this box under the pointer, if any.
+std::optional<Handle> corner_at(const Rect& canvas, const LayerRect& rect, float x, float y);
+
 // What a press at (x, y) grabs: a corner of the selected layer first, then the
 // topmost visible layer under the pointer. `layers` is bottom first.
 std::optional<LayerHit> layer_under(const Rect& canvas, const std::array<Layer, 2>& layers,

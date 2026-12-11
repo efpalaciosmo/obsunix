@@ -8,6 +8,7 @@ std::string_view to_string(SourceSlot slot) noexcept {
     case SourceSlot::Screen: return "screen";
     case SourceSlot::Camera: return "camera";
     case SourceSlot::Microphone: return "microphone";
+    case SourceSlot::SystemAudio: return "system-audio";
   }
   return "?";
 }
@@ -86,6 +87,12 @@ std::string_view command_name(const Command& command) noexcept {
     std::string_view operator()(const StopBroadcast&) const { return "StopBroadcast"; }
     std::string_view operator()(const SetVideoSettings&) const { return "SetVideoSettings"; }
     std::string_view operator()(const RestoreStreamKey&) const { return "RestoreStreamKey"; }
+    std::string_view operator()(const SetSystemGain&) const { return "SetSystemGain"; }
+    std::string_view operator()(const SetSystemMuted&) const { return "SetSystemMuted"; }
+    std::string_view operator()(const AddOverlay&) const { return "AddOverlay"; }
+    std::string_view operator()(const UpdateOverlay&) const { return "UpdateOverlay"; }
+    std::string_view operator()(const SetOverlayBox&) const { return "SetOverlayBox"; }
+    std::string_view operator()(const RemoveOverlay&) const { return "RemoveOverlay"; }
   };
   return std::visit(Namer{}, command);
 }

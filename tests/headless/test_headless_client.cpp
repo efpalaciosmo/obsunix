@@ -85,7 +85,8 @@ OBSUNIX_TEST(identical_scripts_produce_identical_transcripts) {
   const std::vector<std::string> expected = {
       "#1 cmd=1 source screen status=opening session=0 pending=1",
       "#2 source screen status=active session=1 pending=0 device=\"portal:picked\"",
-      "#3 cmd=2 scene layout=screen-only mic.gain=1 mic.muted=yes active=1 scenes=1 [1 \"Scene 1\""
+      "#3 cmd=2 scene layout=screen-only mic.gain=1 mic.muted=yes system.gain=1 system.muted=no active=1"
+      " scenes=1 [1 \"Scene 1\""
       " horizontal: screen+0,0,1x1 camera-0,0,1x1 vertical: screen+0,0,1x1 camera-0,0,1x1]",
       "#4 cmd=3 recording phase=idle session=0 location=\"/videos\"",
       "#5 cmd=4 recording phase=starting session=2 location=\"/videos\"",

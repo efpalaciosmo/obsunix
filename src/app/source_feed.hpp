@@ -26,7 +26,7 @@ class SourceFeed final : public VideoSink, public AudioSink, public StateObserve
   SourceFeed(VideoSink* video, AudioSink* audio) : video_(video), audio_(audio) {}
 
   void on_video_frame(SourceSlot slot, SessionId session, const VideoFrame& frame) override;
-  void on_audio_block(SessionId session, const AudioBlock& block) override;
+  void on_audio_block(SourceSlot slot, SessionId session, const AudioBlock& block) override;
 
   // Subscribe after the component that activates sources in the engine
   // (media::CoreMediaBinder): updates reach observers in subscription order.
@@ -45,8 +45,8 @@ class SourceFeed final : public VideoSink, public AudioSink, public StateObserve
   AudioSink* const audio_;
 
   std::mutex mu_;
-  std::array<SessionId, 3> current_{};            // Active session per slot
-  std::array<std::optional<Held>, 3> held_{};     // newest frame of a not-yet-current session
+  std::array<SessionId, kSlotCount> current_{};         // Active session per slot
+  std::array<std::optional<Held>, kSlotCount> held_{};  // newest frame of a not-yet-current session
 };
 
 }  // namespace obsunix::app

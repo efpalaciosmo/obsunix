@@ -81,7 +81,7 @@ struct Rig {
         AudioBlock b;
         b.frame_count = 480;
         b.samples = s;
-        engine->on_audio_block(kMicSession, b);
+        engine->on_audio_block(SourceSlot::Microphone, kMicSession, b);
       }
       if (each_step) each_step();
       clock.advance(milliseconds(10));

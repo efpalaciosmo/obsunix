@@ -16,6 +16,10 @@
 #include <thread>
 
 #include "composition.hpp"
+#include "overlay_images.hpp"
+#ifdef OBSUNIX_APP_HAVE_ACCOUNTS
+#include "obsunix/accounts/service.hpp"
+#endif
 #include "scene_store.hpp"
 #ifdef OBSUNIX_APP_HAVE_DEVICES
 #include "obsunix/devices/devices.hpp"
@@ -202,7 +206,7 @@ int run_encode_check(std::ostream&, std::ostream& err) {
 class NullSinks final : public VideoSink, public AudioSink {
  public:
   void on_video_frame(SourceSlot, SessionId, const VideoFrame&) override {}
-  void on_audio_block(SessionId, const AudioBlock& b) override {
+  void on_audio_block(SourceSlot, SessionId, const AudioBlock& b) override {
     std::lock_guard lock(mu);
     ++blocks;
     frames += b.frame_count;
@@ -256,6 +260,10 @@ int run_devices(std::ostream& out, std::ostream&) {
   const auto cams = cam->list_sources(SourceSlot::Camera);
   out << "cameras: " << cams.size() << '\n';
   for (const auto& d : cams) out << "  " << d.label << "  [" << d.device_id << "]\n";
+  auto system = devices::make_desktop_system_audio_adapter(sinks, clock);
+  const auto outputs = system->list_sources(SourceSlot::SystemAudio);
+  out << "system audio outputs: " << outputs.size() << '\n';
+  for (const auto& d : outputs) out << "  " << d.label << "  [" << d.device_id << "]\n";
   return 0;
 }
 
@@ -343,6 +351,8 @@ int run_studio_window(std::ostream& err) {
   options.keys = make_secret_key_store();
   options.recording_folder = videos_folder();
   const bool has_keys = static_cast<bool>(options.keys);
+  const auto parent_window = std::make_shared<ParentWindow>();
+  options.parent_window = parent_window;
   auto app = Composition::create(std::move(options));
   app->set_fault_observer([&err](const Reason& reason) {
     err << "obsunix: encoding stopped: " << reason.message << '\n';
@@ -354,8 +364,27 @@ int run_studio_window(std::ostream& err) {
   // typed path could land in a temporary filesystem and be lost.
   config.hooks.typed_location = ::access("/.flatpak-info", F_OK) != 0;
   config.hooks.keys_saved = has_keys;
+  config.hooks.import_image = [folder = default_overlay_folder()](const std::filesystem::path& file) {
+    return import_overlay_image(file, folder);
+  };
+#ifdef OBSUNIX_APP_HAVE_ACCOUNTS
+  accounts::Dependencies network;
+  network.http = accounts::make_http_client("OBSUnix/" OBSUNIX_VERSION);
+  network.twitch_chat = accounts::twitch_chat_factory();
+  network.secrets = make_account_secret_store();
+  network.config_file = accounts::default_accounts_file();
+  // Declared before the window runs, so it outlives the controller.
+  const auto platforms = accounts::make_accounts(std::move(network));
+  platforms->restore();
+  config.hooks.accounts = platforms.get();
+  config.hooks.open_uri = [](const std::string& url) {
+    if (url.starts_with("https://")) open_folder(url);  // xdg-open takes either
+  };
+#endif
   config.mic_level = [&app] { return app->mic_level(); };
+  config.system_level = [&app] { return app->system_level(); };
   config.vertical_preview = &app->vertical_preview();
+  config.parent_window = parent_window.get();
   const auto exit = ui::run_studio(app->core(), app->clock(), app->preview(), config);
   if (!exit.ok) {
     err << "obsunix: " << exit.error << '\n';

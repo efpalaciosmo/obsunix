@@ -54,7 +54,8 @@ void put(std::ostream& os, const SourceState& s) {
 
 void put(std::ostream& os, const SceneState& s) {
   os << "scene layout=" << to_string(s.layout) << " mic.gain=" << s.mic.gain
-     << " mic.muted=" << (s.mic.muted ? "yes" : "no") << " active=" << s.active.value
+     << " mic.muted=" << (s.mic.muted ? "yes" : "no") << " system.gain=" << s.system_audio.gain
+     << " system.muted=" << (s.system_audio.muted ? "yes" : "no") << " active=" << s.active.value
      << " scenes=" << s.scenes.size();
   for (const auto& scene : s.scenes) {
     os << " [" << scene.id.value << " \"" << scene.name << '"';
@@ -63,6 +64,15 @@ void put(std::ostream& os, const SceneState& s) {
       for (const auto& l : scene.canvas(canvas).layers) {
         os << ' ' << to_string(l.slot) << (l.visible ? "+" : "-") << l.rect.x << ',' << l.rect.y
            << ',' << l.rect.width << 'x' << l.rect.height;
+      }
+    }
+    for (const auto& o : scene.overlays) {
+      os << " overlay " << o.id.value << (o.kind == OverlayKind::Text ? " text \"" : " image \"")
+         << o.content << '"';
+      for (auto canvas : kAllCanvases) {
+        const auto& box = o.box(canvas);
+        os << ' ' << (box.visible ? "+" : "-") << box.rect.x << ',' << box.rect.y << ','
+           << box.rect.width << 'x' << box.rect.height;
       }
     }
     os << ']';

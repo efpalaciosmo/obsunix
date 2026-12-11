@@ -122,7 +122,18 @@ struct Core::Impl {
 
   // ---- core-thread state -------------------------------------------------
 
+  // Stands in when the host wired no system-audio capture.
+  struct NoSystemAudio final : CaptureAdapter {
+    std::vector<SourceDescriptor> list_sources(SourceSlot) override { return {}; }
+    void open(const OpenRequest& request, CaptureEvents& events) override {
+      events.failed(request.session, {ErrorKind::Unavailable,
+                                      "System audio capture is not available in this build"});
+    }
+    void close(SessionId) override {}
+  };
+
   CoreAdapters adapters;
+  NoSystemAudio no_system_audio;
   Clock& clock;
   CaptureSink capture_sink;
   RecordingSink recording_sink;
@@ -138,6 +149,7 @@ struct Core::Impl {
   // Secrets by DestinationId: never copied into state, updates, or messages.
   std::map<std::uint64_t, std::string> destination_keys;
   std::uint64_t last_scene = 0;
+  std::uint64_t last_overlay = 0;
   std::uint64_t last_destination = 0;
   bool pumping = false;
 
@@ -152,6 +164,8 @@ struct Core::Impl {
       case SourceSlot::Screen: return adapters.screen;
       case SourceSlot::Camera: return adapters.camera;
       case SourceSlot::Microphone: return adapters.microphone;
+      case SourceSlot::SystemAudio:
+        return adapters.system_audio ? *adapters.system_audio : no_system_audio;
     }
     return adapters.screen;
   }
@@ -208,14 +222,29 @@ struct Core::Impl {
     return scene;
   }
 
+  // Text or a path: something to show, bounded, on one line.
+  static bool usable_content(const std::string& content) {
+    return content.find_first_not_of(' ') != std::string::npos &&
+           content.size() <= kMaxOverlayText &&
+           std::none_of(content.begin(), content.end(),
+                        [](char c) { return static_cast<unsigned char>(c) < 0x20; });
+  }
+
   static bool usable(const Scene& scene) {
     if (!scene.id || scene.name.empty()) return false;
     for (const auto& canvas : scene.canvases) {
       const auto a = canvas.layers[0].slot;
       const auto b = canvas.layers[1].slot;
-      if (a == b || a == SourceSlot::Microphone || b == SourceSlot::Microphone) return false;
+      if (a == b || !has_picture(a) || !has_picture(b)) return false;
       for (const auto& layer : canvas.layers) {
         if (!is_valid(layer.rect)) return false;
+      }
+    }
+    if (scene.overlays.size() > kMaxOverlays) return false;
+    for (const auto& o : scene.overlays) {
+      if (!o.id || scene.overlay(o.id) != &o || !usable_content(o.content)) return false;
+      for (const auto& box : o.canvases) {
+        if (!is_valid(box.rect)) return false;
       }
     }
     return true;
@@ -225,6 +254,7 @@ struct Core::Impl {
     for (auto& scene : saved) {
       if (!usable(scene) || state.scene.find(scene.id)) continue;
       last_scene = std::max(last_scene, scene.id.value);
+      for (const auto& o : scene.overlays) last_overlay = std::max(last_overlay, o.id.value);
       state.scene.scenes.push_back(std::move(scene));
     }
     if (state.scene.scenes.empty()) {
@@ -419,7 +449,7 @@ struct Core::Impl {
   }
 
   void execute(CommandId id, const SetLayer& c) {
-    if (c.slot == SourceSlot::Microphone) return reject(id, "The microphone has no layer");
+    if (!has_picture(c.slot)) return reject(id, "Audio sources have no layer");
     if (!is_valid(c.rect)) return reject(id, "The layer position or size is out of range");
     edit_scene(id, c.scene, [&](Scene& scene) {
       auto& layer = scene.canvas(c.canvas).layer(c.slot);
@@ -429,10 +459,79 @@ struct Core::Impl {
   }
 
   void execute(CommandId id, const SetLayerOnTop& c) {
-    if (c.slot == SourceSlot::Microphone) return reject(id, "The microphone has no layer");
+    if (!has_picture(c.slot)) return reject(id, "Audio sources have no layer");
     edit_scene(id, c.scene, [&](Scene& scene) {
       auto& layers = scene.canvas(c.canvas).layers;
       if ((layers[1].slot == c.slot) != c.on_top) std::swap(layers[0], layers[1]);
+    });
+  }
+
+  void execute(CommandId id, const AddOverlay& c) {
+    if (!usable_content(c.content)) {
+      return reject(id, c.kind == OverlayKind::Text ? "Write the text of the overlay"
+                                                    : "Choose an image file");
+    }
+    const Scene* scene = state.scene.find(c.scene);
+    if (scene && scene->overlays.size() >= kMaxOverlays) {
+      return reject(id, "This scene has no room for another overlay");
+    }
+    edit_scene(id, c.scene, [&](Scene& edited) {
+      Overlay o;
+      o.id = OverlayId{++last_overlay};
+      o.kind = c.kind;
+      o.content = c.content;
+      o.color = c.color;
+      o.backdrop = c.backdrop;
+      for (auto canvas : kAllCanvases) {
+        // Beside the ones already there, not on top of them: text stacks
+        // upwards, pictures downwards.
+        OverlayBox box = default_overlay_box(c.kind, canvas);
+        const float step = (box.rect.height + 0.02f) * (c.kind == OverlayKind::Text ? -1 : 1);
+        const auto taken = [&] {
+          return std::any_of(edited.overlays.begin(), edited.overlays.end(), [&](const Overlay& x) {
+            return x.box(canvas).rect == box.rect;
+          });
+        };
+        while (taken() && box.rect.y + step >= 0 && box.rect.y + step + box.rect.height <= 1) {
+          box.rect.y += step;
+        }
+        o.box(canvas) = box;
+      }
+      edited.overlays.push_back(std::move(o));
+    });
+  }
+
+  // The scene of an overlay command, or null after rejecting it.
+  const Scene* scene_with_overlay(CommandId cause, SceneId scene, OverlayId overlay) {
+    const Scene* found = state.scene.find(scene);
+    if (found && found->overlay(overlay)) return found;
+    reject(cause, "That overlay does not exist");
+    return nullptr;
+  }
+
+  void execute(CommandId id, const UpdateOverlay& c) {
+    if (!scene_with_overlay(id, c.scene, c.overlay)) return;
+    if (!usable_content(c.content)) return reject(id, "The overlay would be empty");
+    edit_scene(id, c.scene, [&](Scene& scene) {
+      Overlay& o = *scene.overlay(c.overlay);
+      o.content = c.content;
+      o.color = c.color;
+      o.backdrop = c.backdrop;
+    });
+  }
+
+  void execute(CommandId id, const SetOverlayBox& c) {
+    if (!scene_with_overlay(id, c.scene, c.overlay)) return;
+    if (!is_valid(c.rect)) return reject(id, "The overlay position or size is out of range");
+    edit_scene(id, c.scene, [&](Scene& scene) {
+      scene.overlay(c.overlay)->box(c.canvas) = {c.rect, c.visible};
+    });
+  }
+
+  void execute(CommandId id, const RemoveOverlay& c) {
+    if (!scene_with_overlay(id, c.scene, c.overlay)) return;
+    edit_scene(id, c.scene, [&](Scene& scene) {
+      std::erase_if(scene.overlays, [&](const Overlay& o) { return o.id == c.overlay; });
     });
   }
 
@@ -527,6 +626,21 @@ struct Core::Impl {
   void execute(CommandId id, const SetMicMuted& c) {
     auto next = state.scene;
     next.mic.muted = c.muted;
+    commit(next, id);
+  }
+
+  void execute(CommandId id, const SetSystemGain& c) {
+    if (!std::isfinite(c.gain) || c.gain < 0.0f || c.gain > MicSettings::kMaxGain) {
+      return reject(id, "System audio volume is out of range");
+    }
+    auto next = state.scene;
+    next.system_audio.gain = c.gain;
+    commit(next, id);
+  }
+
+  void execute(CommandId id, const SetSystemMuted& c) {
+    auto next = state.scene;
+    next.system_audio.muted = c.muted;
     commit(next, id);
   }
 
