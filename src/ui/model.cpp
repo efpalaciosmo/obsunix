@@ -581,6 +581,31 @@ void build_broadcast(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   }
 }
 
+string usage_line(const UsageStats& usage) {
+  string out;
+  const auto add = [&out](const string& part) {
+    if (!out.empty()) out += "  \xE2\x80\xA2  ";
+    out += part;
+  };
+  // One decimal, so the text holds still while the rate barely moves.
+  const auto rate = [](std::uint32_t kbps) {
+    const auto tenths = (kbps + 50) / 100;
+    return std::to_string(tenths / 10) + "." + std::to_string(tenths % 10);
+  };
+  if (usage.cpu_percent) add("CPU " + std::to_string(*usage.cpu_percent) + "%");
+  if (usage.gpu_percent) add("GPU " + std::to_string(*usage.gpu_percent) + "%");
+  const auto& horizontal = usage.kbps[canvas_index(CanvasId::Horizontal)];
+  const auto& vertical = usage.kbps[canvas_index(CanvasId::Vertical)];
+  if (horizontal && vertical) {
+    add("H " + rate(*horizontal) + " / V " + rate(*vertical) + " Mbps");
+  } else if (horizontal) {
+    add(rate(*horizontal) + " Mbps");
+  } else if (vertical) {
+    add("V " + rate(*vertical) + " Mbps");
+  }
+  return out;
+}
+
 void build_session(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   const auto n = count_destinations(snap);
   const bool rec = snap.recording.phase == RecordingPhase::Recording;
@@ -624,6 +649,7 @@ void build_session(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   if (ui.preview_drops > 0) {
     v.session_detail += "  \xE2\x80\xA2  Preview skipped " + std::to_string(ui.preview_drops) + " frames";
   }
+  v.usage = usage_line(ui.usage);
 }
 
 FieldView field_view(string label, const FieldState& state, string placeholder) {

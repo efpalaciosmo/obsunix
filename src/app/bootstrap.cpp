@@ -34,6 +34,7 @@
 #endif
 #include "studio.hpp"
 #include "unavailable.hpp"
+#include "usage.hpp"
 
 #ifndef OBSUNIX_VERSION
 #define OBSUNIX_VERSION "unknown"
@@ -379,6 +380,19 @@ int run_studio_window(std::ostream& err) {
   config.recover = recording::recover_file;
 #endif
   config.hooks.open_folder = open_folder;
+  config.hooks.usage = [&app, meter = std::make_shared<UsageMeter>(std::thread::hardware_concurrency())] {
+    auto reading = read_process_usage();
+#ifdef OBSUNIX_APP_HAVE_MEDIA
+    if (const auto* engine = app->engine()) {
+      const auto stats = engine->stats();
+      for (std::size_t c = 0; c < stats.canvases.size(); ++c) {
+        if (stats.canvases[c].encoder_running) reading.video_bytes[c] = stats.canvases[c].video_bytes;
+      }
+      reading.audio_bytes = stats.audio_bytes;
+    }
+#endif
+    return meter->add(std::move(reading));
+  };
   // The sandbox sees only the Videos folder and what the portal grants, so a
   // typed path could land in a temporary filesystem and be lost.
   config.hooks.typed_location = ::access("/.flatpak-info", F_OK) != 0;

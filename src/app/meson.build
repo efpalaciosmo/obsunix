@@ -61,6 +61,7 @@ obsunix_app_lib = static_library(
   'secret_keys.cpp',
   'settings_store.cpp',
   'source_feed.cpp',
+  'usage.cpp',
   include_directories: obsunix_inc,
   dependencies: app_deps,
   cpp_args: app_args,

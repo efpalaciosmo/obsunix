@@ -59,6 +59,8 @@ struct StudioHooks {
   std::function<void()> choose_recording_folder;
   std::function<void(const std::filesystem::path& folder)> recover_recording;
   std::function<SessionId()> low_space_session;
+  // Polled once a second by tick().
+  std::function<UsageStats()> usage;
   // Asks for an image file; the answer arrives through image_chosen().
   std::function<void()> choose_image;
   // Takes an image chosen for an overlay and returns the path to keep, which is

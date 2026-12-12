@@ -491,6 +491,7 @@ struct StudioView {
   std::optional<ChatView> chat;
   Badge session;               // overall status in the bottom bar
   std::string session_detail;  // right side of the bottom bar
+  std::string usage;           // CPU, GPU and bitrate, at its far end
   std::optional<Notice> notice;
   // At most one of these is set; it takes all input.
   std::optional<MenuView> menu;
@@ -587,6 +588,14 @@ struct AccountsDialog {
   FieldState category;
 };
 
+// What running costs right now. Unset: not measured, or nothing to measure.
+struct UsageStats {
+  std::optional<int> cpu_percent;  // of all processors
+  std::optional<int> gpu_percent;  // the busiest engine this process uses
+  std::array<std::optional<std::uint32_t>, 2> kbps;  // encoded, by canvas_index()
+  bool operator==(const UsageStats&) const = default;
+};
+
 struct LocalUi {
   PendingFlags pending;
   FieldState location;
@@ -622,6 +631,7 @@ struct LocalUi {
   std::optional<float> system_level;
   MediaTime now{};
   std::uint64_t preview_drops = 0;
+  UsageStats usage;
   bool can_open_folder = false;
   bool can_choose_recording_folder = false;
   bool choosing_recording_folder = false;

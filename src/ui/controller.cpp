@@ -172,10 +172,12 @@ bool StudioController::take_dirty() { return std::exchange(dirty_, false); }
 bool StudioController::tick() {
   const auto previous = ui_.low_space_session;
   if (hooks_.low_space_session) ui_.low_space_session = hooks_.low_space_session();
+  const auto usage = ui_.usage;
+  if (hooks_.usage) ui_.usage = hooks_.usage();
   const auto v = view();
   std::string elapsed = v.recording.elapsed;
   for (const auto& row : v.broadcast.rows) elapsed += "|" + row.elapsed;
-  if (previous != ui_.low_space_session || elapsed != shown_elapsed_) {
+  if (previous != ui_.low_space_session || usage != ui_.usage || elapsed != shown_elapsed_) {
     shown_elapsed_ = elapsed;
     mark();
     return true;

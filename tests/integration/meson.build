@@ -10,6 +10,7 @@ integration_tests = executable(
   'test_composition.cpp',
   'test_scene_store.cpp',
   'test_settings_store.cpp',
+  'test_usage.cpp',
   include_directories: integration_inc,
   dependencies: [obsunix_app_dep, obsunix_fixtures_dep, obsunix_test_main_dep],
 )

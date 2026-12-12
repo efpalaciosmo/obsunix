@@ -2,7 +2,7 @@
 
 Composition of the horizontal and vertical canvases, timing, previews, and
 H.264/AAC encoding (on the GPU when it can) behind the core's `VideoSink`, `AudioSink`, and
-`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/4`. No
+`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/6`. No
 public header under `include/obsunix/` was changed.
 
 ## Entry points
@@ -239,6 +239,30 @@ for the separate cost of displaying them.
 packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 6 --warmup 2 --canvas 1920x1080 --fps 60 --screen-fps 60 --bitrate 6000 --no-gpu --pipeline-only
 ```
 
+### GPU surface handoff
+
+With a GPU compositor and a VA-API encoder, the composed picture is drawn into a surface from the
+encoder's own VA display (eight per canvas, reused once nothing holds them) and encoded without passing
+through memory. `CanvasStats::direct_frames` counts those frames. If the driver refuses the export, or
+the pool is busy, that frame goes through memory instead.
+
+At 1080p60 with a synthetic 4K screen and camera (Radeon RX 9060 XT, GNOME SDK 51), CPU ms per second
+of media for the whole benchmark, median and range of three eight-second runs. Every run delivered all
+packets with no skipped ticks.
+
+| Case | Through memory | Direct |
+|---|---|---|
+| Both canvases encoded | 914 (835–922) | 739 (713–745) |
+| Horizontal canvas encoded | 739 (628–749) | 676 (674–692) |
+| Horizontal encoded, preview hidden | 636 (634–757) | 628 (606–644) |
+
+Only the two-canvas saving (about a fifth) is clear of the run-to-run noise. The benchmark's synthetic
+screen copy accounts for roughly 360 ms of each figure.
+
+```sh
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --pipeline-only --canvas 1920x1080 --fps 60 --screen-fps 60 --bitrate 6000 --outputs both --vertical output
+```
+
 ### Screen buffer reuse and VA-API
 
 The screen receiver now copies into a reusable allocation once the last reader
@@ -306,8 +330,9 @@ packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds
 
 * Drift correction assumes timestamps advance on the media clock. It does not compensate for
   fixed camera or microphone latency. Larger discontinuities still rely on the bounded jitter buffer.
-* A composed picture still passes through memory on its way to the preview and the encoder; handing the
-  encoder a GPU surface directly is not attempted. Camera JPEG is decoded on the CPU.
+* The preview still reads composed pictures back to memory, at most 30 times a second. Only VA-API encoders
+  with `vapostproc` take a GPU surface directly (see below), and only as a single-plane export; other
+  encoders are fed from memory. Camera JPEG is decoded on the CPU.
 * The software fallback after a GPU encoder fails before its first packet has no test: provoking it
   risks hanging the hardware.
 * Encoder faults are reported once; there is no automatic restart of a running output.

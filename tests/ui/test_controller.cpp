@@ -649,6 +649,28 @@ OBSUNIX_TEST(recovery_uses_the_save_folder_and_disk_warnings_follow_the_recordin
   CHECK(rig.ctl.view().recording.detail.empty());
 }
 
+OBSUNIX_TEST(usage_figures_follow_each_tick_and_omit_what_is_not_measured) {
+  StudioHooks hooks;
+  UsageStats now;
+  hooks.usage = [&] { return now; };
+  StudioRig rig(std::move(hooks));
+  CHECK(rig.ctl.view().usage.empty());
+  now.cpu_percent = 7;
+  CHECK(rig.ctl.tick());
+  CHECK_EQ(rig.ctl.view().usage, "CPU 7%");
+  CHECK(!rig.ctl.tick());  // the same figures redraw nothing
+  now.gpu_percent = 0;
+  now.kbps[0] = 6049;
+  rig.ctl.tick();
+  CHECK_EQ(rig.ctl.view().usage, "CPU 7%  \xE2\x80\xA2  GPU 0%  \xE2\x80\xA2  6.0 Mbps");
+  now.kbps[1] = 2960;
+  rig.ctl.tick();
+  CHECK(rig.ctl.view().usage.ends_with("H 6.0 / V 3.0 Mbps"));
+  now.kbps[0].reset();
+  rig.ctl.tick();
+  CHECK(rig.ctl.view().usage.ends_with("V 3.0 Mbps"));
+}
+
 OBSUNIX_TEST(the_video_dialog_changes_one_setting_at_a_time) {
   StudioRig rig;
   CHECK_EQ(rig.ctl.view().video.summary, "720p \xC2\xB7 30 fps \xC2\xB7 3 Mbps (auto)");

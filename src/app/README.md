@@ -1,6 +1,6 @@
 # P7 — Application integration
 
-Composition root and entry point. Contract revision used: `obsunix-contract/5`.
+Composition root and entry point. Contract revision used: `obsunix-contract/6`.
 
 ## Integrated now
 
@@ -27,6 +27,17 @@ obsunix --backends   # what is built and wired in this binary, and the encoders 
 obsunix --self-check # core against stand-ins, never touches the desktop
 obsunix --recover FILE # recover an interrupted MKV beside the original
 ```
+
+## Status bar figures
+
+`usage.cpp` samples once a second and averages over two, one keyframe interval.
+
+* **CPU**: this process's CPU time as a share of all processors (`getrusage`).
+* **GPU**: the busiest engine (encode, render, compute, ...) this process uses, from the DRM counters in
+  `/proc/self/fdinfo`. Drivers that publish `drm-engine-*` there, such as amdgpu and i915, are covered;
+  with others (xe, the NVIDIA driver) the figure is left out.
+* **Mbps**: what each canvas's encoder actually produced, plus the shared audio, shown only while it
+  encodes. It is not the upload rate: each destination sends its own copy.
 
 ## Composition
 
@@ -69,7 +80,7 @@ Run `packaging/flatpak/build.sh` and `tests/packaging/check.sh` for the installe
 2. Prepare the scenes "Empezamos pronto" and "En directo". Move, resize, reorder and hide layers with the pointer and the keyboard, on both canvases. Close and reopen: the scenes and their composition are still there.
 3. Check that recordings default to the Videos folder, then select another one through the file portal. Record, switch scenes, mute the mic, and stop. Open the saved file and check picture, audio, mute, and the moment of each switch. Make a second recording to the same folder and verify that both files remain.
 4. With controlled RTMP(S) test endpoints, publish to two horizontal destinations and one vertical while recording. Cut one: the others and the recording continue and the cut one reconnects. Turn a destination off and on during the broadcast.
-5. Watch CPU use with both canvases and the window idle, then with the broadcast running. Stop outputs, switch an existing share from 30 to 60 fps and record again. Check motion at 1080p60 and confirm no new picker appears.
+5. Watch the CPU, GPU and Mbps figures in the bottom bar with both canvases and the window idle, then with the broadcast running; compare them with the system monitor. Stop outputs, switch an existing share from 30 to 60 fps and record again. Check motion at 1080p60 and confirm no new picker appears.
 6. Add a destination with a synthetic key, close and reopen: the destination, its key and the video settings are still there. Remove it.
 
 7. Mute the microphone and select **Start broadcast**: the check names it, **Cancel** stays off air. Close and reopen: the microphone is still muted.

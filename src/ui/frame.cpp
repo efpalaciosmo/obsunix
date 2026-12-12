@@ -1035,8 +1035,15 @@ class Builder {
     const Color c = tone_color(v_.session.tone);
     fill({r.x + kMargin, r.y + 10, 8, 8}, c, 4);
     text(v_.session.text, {r.x + kMargin + 16, r.y, r.w / 2, r.h}, c, kSmall, true);
-    text(v_.session_detail, {r.x + r.w / 2, r.y, r.w / 2 - kMargin, r.h}, kTextDim, kSmall, false,
-         TextAlign::Right);
+    // The figures keep their room; the scene and notes take what is left.
+    float right = r.right() - kMargin;
+    if (!v_.usage.empty()) {
+      const float w = tw(v_.usage, kSmall);
+      text(v_.usage, {right - w, r.y, w, r.h}, kTextDim, kSmall, false, TextAlign::Right);
+      right -= w + 3 * kGap;
+    }
+    const float left = r.x + kMargin + 16 + tw(v_.session.text, kSmall, true) + kGap;
+    text(v_.session_detail, {left, r.y, right - left, r.h}, kTextDim, kSmall, false, TextAlign::Right);
   }
 
   // ---- overlays ----

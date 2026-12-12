@@ -1,6 +1,6 @@
 # Studio UI
 
-Contract revision used: `obsunix-contract/5`. Owned paths: `src/ui/`, `tests/ui/`.
+Contract revision used: `obsunix-contract/6`. Owned paths: `src/ui/`, `tests/ui/`.
 
 ## What is here
 
@@ -27,6 +27,9 @@ renderer are always built.
   it, drag a corner of the selected layer to resize it. A layer without a picture is drawn as a labelled
   box, so scenes can be composed before any source or video exists. A preset is highlighted only while
   both canvases still match it.
+* **Scene history.** **Undo** and **Redo** above the scene list (Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y) step
+  through scene, layer and overlay edits; a whole drag is one step. Audio and output settings are not
+  part of it.
 * **Right: video, recording and broadcast.** The video card shows resolution, frame rate and bitrate;
   *Change…* opens them (1080p/720p/480p, 24/30/60, automatic or fixed bitrate), locked while an output runs.
   The destination editor offers YouTube, Twitch, Facebook or a custom server. The Twitch preset is its
@@ -61,6 +64,8 @@ Hooks and feeds the host supplies (all optional):
   `hooks.low_space_session` identifies the active recording to warn about low space.
 * `StudioConfig::hooks.open_folder`: reveal a saved recording's folder. Unset hides the button. A sandboxed
   build should implement this with the OpenURI/OpenDirectory portal; the demo uses `xdg-open`.
+* `StudioConfig::hooks.usage`: CPU, GPU and encoded bitrate figures, polled once a second and drawn at the
+  right of the bottom bar. A figure left unset is not shown.
 * `StudioConfig::mic_level`: microphone input level 0..1, polled while the mic is active and not muted.
 * Preview: `PreviewMailbox` as defined in `include/obsunix/preview.hpp`; BGRA, RGBA, NV12 and I420 frames
   are displayed. The window shows the number of frames the mailboxes replaced before display.

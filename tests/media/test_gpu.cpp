@@ -239,6 +239,44 @@ OBSUNIX_TEST(gpu_engine_encodes_a_stream_with_the_right_colours) {
   CHECK(is_color(Bgra{p[0], p[1], p[2], p[3]}, kRed, 24));
 }
 
+// Above 30 fps only every other frame is read back for the preview, so a GPU
+// encoder alternates between its own surfaces and memory. A surface reused too
+// early, or a stale picture, would show the wrong colour.
+OBSUNIX_TEST(gpu_engine_keeps_a_changing_picture_in_order_at_60_fps) {
+  MediaConfig cfg = test_config();
+  cfg.width = 640;
+  cfg.height = 360;
+  cfg.fps = 60;
+  cfg.use_gpu = true;
+  Rig rig(cfg);
+  CollectingSink sink;
+  rig.engine->attach(OutputKind::Recording, sink);
+  constexpr std::array colours{kRed, kGreen, kBlue};
+  constexpr int kSegments = 12, kFrames = 12;  // 200 ms each
+  for (int n = 0; n < kSegments; ++n) {
+    std::optional<VideoFrame> shown;
+    rig.run(std::chrono::milliseconds(200), [&] {
+      // New memory every time, so every tick draws into another surface.
+      rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(640, 360, colours[n % 3]));
+      if (auto frame = rig.preview.take()) shown = std::move(frame);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    });
+    REQUIRE(shown.has_value());
+    CHECK(is_color(pixel(*shown, 320, 180), colours[n % 3], 4));
+  }
+  rig.engine->stop();
+  const auto stats = rig.engine->stats().canvases[0];
+  std::printf("    direct GPU frames: %llu, composed %llu\n", (unsigned long long)stats.direct_frames,
+              (unsigned long long)stats.compositions);
+  CHECK(stats.compositions >= (kSegments - 1) * kFrames);
+  const auto frames = decode_video(sink.packets());
+  REQUIRE(frames.size() >= (kSegments - 1) * kFrames);
+  for (std::size_t n = kFrames / 2; n < frames.size(); n += kFrames) {
+    const auto* p = &frames[n].bgra[(std::size_t{180} * 640 + 320) * 4];
+    CHECK(is_color(Bgra{p[0], p[1], p[2], p[3]}, colours[(n / kFrames) % 3], 24));
+  }
+}
+
 OBSUNIX_TEST(gpu_engine_uses_software_for_a_size_gpu_encoders_are_not_given) {
   MediaConfig cfg = test_config();
   cfg.width = 160;  // refused before any GPU encoder sees it
