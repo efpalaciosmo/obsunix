@@ -15,13 +15,14 @@ struct FolderChoice {
 };
 
 // What the desktop's file chooser is asked for.
-enum class PortalPick { RecordingFolder, Image };
+enum class PortalPick { RecordingFolder, Image, Recording };
 
 class FolderPortal {
  public:
   // `parent_window` places the dialog over the studio; may be empty.
   void start(std::function<void()> wake, std::string parent_window = {},
-             PortalPick pick = PortalPick::RecordingFolder);
+             PortalPick pick = PortalPick::RecordingFolder,
+             std::function<FolderChoice(const std::filesystem::path&, std::stop_token)> process = {});
   std::optional<FolderChoice> take();
 
  private:

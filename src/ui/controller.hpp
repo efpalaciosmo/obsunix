@@ -37,6 +37,7 @@ namespace obsunix::ui {
 
 enum class Key : std::uint8_t {
   Other, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End, Backspace, Delete,
+  Z, Y,
 };
 
 struct KeyEvent {
@@ -56,6 +57,8 @@ struct StudioHooks {
   // the desktop integration (portal OpenURI in a sandbox) belongs to the host.
   std::function<void(const std::filesystem::path& folder)> open_folder;
   std::function<void()> choose_recording_folder;
+  std::function<void(const std::filesystem::path& folder)> recover_recording;
+  std::function<SessionId()> low_space_session;
   // Asks for an image file; the answer arrives through image_chosen().
   std::function<void()> choose_image;
   // Takes an image chosen for an overlay and returns the path to keep, which is
@@ -104,6 +107,7 @@ class StudioController final : public StateObserver {
   static constexpr MediaTime kSilentAfter = std::chrono::seconds(3);
   // Completes a chooser request on the studio thread. Empty path means canceled.
   void recording_folder_chosen(std::filesystem::path folder, std::string error = {});
+  void recovery_finished(std::filesystem::path saved, std::string error = {});
   // Completes choose_image on the studio thread. Empty path means canceled.
   void image_chosen(std::filesystem::path file, std::string error = {});
   // Takes in what the accounts have to say. Call it when they wake the host.
@@ -237,6 +241,7 @@ class StudioController final : public StateObserver {
   std::optional<ControlId> hover_;
   std::optional<ControlId> pressed_;
   std::optional<Drag> drag_;
+  std::uint64_t gesture_ = 0;
   std::optional<LayerEdit> sent_layer_;
   bool layer_in_flight_ = false;  // a SetLayer was submitted since the last settle()
   float pointer_x_ = 0, pointer_y_ = 0;

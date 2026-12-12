@@ -201,6 +201,7 @@ class Window {
   int wake_fd_ = -1;
 #ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
   std::optional<FolderPortal> folder_portal_;
+  std::optional<FolderPortal> recovery_portal_;
   std::optional<FolderPortal> image_portal_;
 #endif
   Size logical_{0, 0};
@@ -627,6 +628,10 @@ void Window::handle_key(uint32_t keycode, bool pressed, bool repeat) {
     case XKB_KEY_End: key = Key::End; break;
     case XKB_KEY_BackSpace: key = Key::Backspace; break;
     case XKB_KEY_Delete: key = Key::Delete; break;
+    case XKB_KEY_z:
+    case XKB_KEY_Z: key = Key::Z; break;
+    case XKB_KEY_y:
+    case XKB_KEY_Y: key = Key::Y; break;
     default: break;
   }
 
@@ -767,18 +772,22 @@ int Window::poll_timeout_ms() const {
   auto now = Clock_::now();
   auto wake = next_tick_;
   if (repeat_key_ && repeat_due_ < wake) wake = repeat_due_;
-  // While there is a picture on screen, look for new preview frames at ~60 Hz.
-  for (const CanvasId canvas : kAllCanvases) {
-    if (!ctl_ || !pictures_[canvas_index(canvas)].frame) continue;
-    const Scene* scene = ctl_->snapshot().scene.active_scene();
-    const bool overlaid =
-        scene && std::any_of(scene->overlays.begin(), scene->overlays.end(),
-                             [&](const Overlay& o) { return o.box(canvas).visible; });
-    if (overlaid || scene_visibility(ctl_->snapshot(), canvas).any()) {
-      wake = std::min(wake, now + std::chrono::milliseconds(8));
+  // A pending frame callback will wake us when Wayland can display more.
+  if (!frame_pending_ && ctl_) {
+    const auto& snapshot = ctl_->snapshot();
+    const Scene* scene = snapshot.scene.active_scene();
+    for (const CanvasId canvas : kAllCanvases) {
+      if (canvas == CanvasId::Vertical && !config_.vertical_preview) continue;
+      const bool overlaid =
+          scene && std::any_of(scene->overlays.begin(), scene->overlays.end(),
+                               [&](const Overlay& o) { return o.box(canvas).visible; });
+      if (overlaid || scene_visibility(snapshot, canvas).any()) {
+        wake = std::min(wake, now + std::chrono::milliseconds(8));
+        break;
+      }
     }
   }
-  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(wake - now).count();
+  const auto ms = std::chrono::ceil<std::chrono::milliseconds>(wake - now).count();
   return static_cast<int>(std::clamp<long long>(ms, 0, 1000));
 }
 
@@ -823,6 +832,11 @@ void Window::loop() {
         ctl_->recording_folder_chosen(std::move(result->path), std::move(result->error));
       }
     }
+    if (recovery_portal_) {
+      if (auto result = recovery_portal_->take()) {
+        ctl_->recovery_finished(std::move(result->path), std::move(result->error));
+      }
+    }
     if (image_portal_) {
       if (auto result = image_portal_->take()) {
         ctl_->image_chosen(std::move(result->path), std::move(result->error));
@@ -859,11 +873,21 @@ void Window::loop() {
         !ctl_->snapshot().scene.system_audio.muted) {
       ctl_->set_system_level(config_.system_level());
     }
-    for (const CanvasId canvas : kAllCanvases) {
-      PreviewMailbox* source = canvas == CanvasId::Horizontal ? &mailbox_ : config_.vertical_preview;
-      if (!source) continue;
-      if (auto frame = source->take()) {
+    // Leave frames in the mailboxes while occluded so the engine can suspend
+    // preview-only composition. An unchanged picture gets a new PTS each tick.
+    if (!frame_pending_) {
+      for (const CanvasId canvas : kAllCanvases) {
+        PreviewMailbox* source = canvas == CanvasId::Horizontal ? &mailbox_ : config_.vertical_preview;
+        if (!source) continue;
+        auto frame = source->take();
+        if (!frame) continue;
         auto& picture = pictures_[canvas_index(canvas)];
+        const auto& old = picture.frame;
+        if (old && old->storage == frame->storage && old->width == frame->width &&
+            old->height == frame->height && old->format == frame->format &&
+            old->planes == frame->planes) {
+          continue;
+        }
         picture.frame = std::move(*frame);
         picture.fresh = true;
         needs_draw_ = true;
@@ -899,6 +923,16 @@ StudioExit Window::run() {
   if (!hooks.choose_recording_folder) {
     folder_portal_.emplace();
     hooks.choose_recording_folder = [this, wake] { folder_portal_->start(wake, parent().get()); };
+  }
+  if (config_.recover && !hooks.recover_recording) {
+    recovery_portal_.emplace();
+    hooks.recover_recording = [this, wake](const std::filesystem::path& folder) {
+      recovery_portal_->start(wake, parent().get(), PortalPick::Recording,
+          [recover = config_.recover, folder](const auto& input, std::stop_token stop) {
+            auto file = recover(input, folder, stop);
+            return file ? FolderChoice{*file, {}} : FolderChoice{{}, file.error()};
+          });
+    };
   }
   if (!hooks.choose_image) {
     image_portal_.emplace();
@@ -988,6 +1022,7 @@ void Window::teardown() {
   pointer_ = nullptr;
 #ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
   folder_portal_.reset();
+  recovery_portal_.reset();
   image_portal_.reset();
 #endif
   if (wake_fd_ >= 0) close(wake_fd_);

@@ -228,6 +228,9 @@ OBSUNIX_TEST(gpu_engine_encodes_a_stream_with_the_right_colours) {
   Rig rig(cfg);
   CollectingSink sink;
   encode_red(rig, sink);
+  const auto stats = rig.engine->stats();
+  std::printf("    direct GPU frames: %llu\n", (unsigned long long)stats.canvases[0].direct_frames);
+  CHECK(stats.canvases[0].video_bytes > 0 && stats.audio_bytes > 0);
   std::printf("    encoder %s, composition %s\n", rig.engine->encoder_summary()->c_str(),
               rig.engine->compositor_summary().c_str());
   const auto frames = decode_video(sink.packets());

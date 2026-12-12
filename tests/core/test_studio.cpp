@@ -85,6 +85,35 @@ OBSUNIX_TEST(scenes_are_created_duplicated_edited_and_removed) {
   CHECK_EQ(studio.state(), studio.core.snapshot());
 }
 
+OBSUNIX_TEST(scene_history_restores_overlays_and_selection_without_rewinding_audio) {
+  Studio studio;
+  const auto& state = studio.state().scene;
+  CHECK(!state.can_undo && !state.can_redo);
+  studio.client.issue(CreateScene{"Closing"});
+  const auto second = state.active;
+  studio.client.issue(AddOverlay{second, OverlayKind::Text, "Credits"});
+  const auto edited = state.scenes;
+  studio.client.issue(RemoveScene{second});
+  studio.client.issue(SetMicMuted{true});
+  studio.client.issue(UndoSceneEdit{});
+  CHECK_EQ(state.active, second);
+  CHECK(state.scenes == edited);
+  CHECK(state.can_redo && state.mic.muted);
+  studio.client.issue(UndoSceneEdit{});
+  CHECK(state.active_scene()->overlays.empty());
+  studio.client.issue(RedoSceneEdit{});
+  CHECK(state.scenes == edited);
+  studio.client.issue(RenameScene{second, "Closing"});  // no-op
+  studio.client.issue(RenameScene{second, ""});         // rejected
+  CHECK(state.can_redo);
+  studio.client.issue(SetLayout{Layout::CameraOnly});
+  CHECK(!state.can_redo);
+  studio.client.issue(UndoSceneEdit{});
+  CHECK_EQ(state.layout, state.active_scene()->layout);
+  CHECK(state.scenes == edited);
+  CHECK_EQ(studio.state(), studio.core.snapshot());
+}
+
 OBSUNIX_TEST(invalid_layers_are_rejected) {
   Studio studio;
   const auto before = studio.state().scene;

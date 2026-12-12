@@ -153,6 +153,27 @@ OBSUNIX_TEST(compose_without_available_video_is_a_black_frame) {
   CHECK_EQ(pixel(out, 100, 100)[3], 255);
 }
 
+OBSUNIX_TEST(reused_canvas_memory_keeps_readers_intact_and_clears_uncovered_pixels) {
+  VideoFrame held;
+  {
+    Compositor c(16, 16);
+    const auto scene = preset(Layout::ScreenOnly);
+    const auto red = solid(16, 16, kRed);
+    const auto green = solid(16, 8, kGreen);
+    held = c.compose(scene, &red, nullptr, {});
+    // Release a filled frame, then draw a letterboxed picture and an empty one.
+    c.compose(scene, &red, nullptr, {});
+    const auto wide = c.compose(scene, &green, nullptr, {});
+    CHECK(pixel(wide, 0, 0) == (Bgra{0, 0, 0, 255}));
+    CHECK(pixel(wide, 8, 8) == (Bgra{0, 255, 0, 255}));
+    c.compose(scene, &red, nullptr, {});
+    const auto blank = c.compose(scene, nullptr, nullptr, {});
+    CHECK(pixel(blank, 8, 8) == (Bgra{0, 0, 0, 255}));
+    CHECK(pixel(wide, 8, 8) == (Bgra{0, 255, 0, 255}));
+  }
+  CHECK(pixel(held, 8, 8) == (Bgra{0, 0, 255, 255}));
+}
+
 OBSUNIX_TEST(compose_converts_every_supported_pixel_format) {
   Compositor c(64, 36);
   // Rgba8: 0xAARRGGBB stored in RGBA byte order.

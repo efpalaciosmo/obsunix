@@ -150,6 +150,12 @@ struct Core::Impl {
   std::map<std::uint64_t, std::string> destination_keys;
   std::uint64_t last_scene = 0;
   std::uint64_t last_overlay = 0;
+  struct SceneEdit {
+    std::vector<Scene> scenes;
+    SceneId active;
+  };
+  std::deque<SceneEdit> undo, redo;
+  std::uint64_t last_gesture = 0;
   std::uint64_t last_destination = 0;
   bool pumping = false;
 
@@ -191,10 +197,43 @@ struct Core::Impl {
     current = next;
     emit(SourceChanged{next}, cause);
   }
-  void commit(const SceneState& next, std::optional<CommandId> cause) {
+  void publish_scene(std::optional<CommandId> cause) {
+    state.scene.can_undo = !undo.empty();
+    state.scene.can_redo = !redo.empty();
+    emit(SceneChanged{state.scene}, cause);
+  }
+
+  void commit(SceneState& next, std::optional<CommandId> cause, std::uint64_t gesture = 0) {
     if (state.scene == next) return;
-    state.scene = next;
-    emit(SceneChanged{next}, cause);
+    // Selection and shared audio controls are not edits. Move the old scene
+    // list into history rather than copying it for every pointer motion.
+    if (state.scene.scenes != next.scenes) {
+      if (!gesture || gesture != last_gesture) {
+        undo.push_back({std::move(state.scene.scenes), state.scene.active});
+        if (undo.size() > 100) undo.pop_front();
+      } else if (undo.back().scenes == next.scenes) {
+        undo.pop_back();  // Escape or dragging back to the starting point
+        gesture = 0;
+      }
+      last_gesture = gesture;
+      redo.clear();
+    } else if (state.scene.active != next.active) {
+      last_gesture = 0;
+    }
+    state.scene = std::move(next);
+    publish_scene(cause);
+  }
+
+  void step_history(CommandId id, std::deque<SceneEdit>& from, std::deque<SceneEdit>& to) {
+    if (from.empty()) return;
+    auto& current = state.scene;
+    to.push_back({std::move(current.scenes), current.active});
+    current.scenes = std::move(from.back().scenes);
+    current.active = from.back().active;
+    current.layout = current.active_scene()->layout;
+    from.pop_back();
+    last_gesture = 0;
+    publish_scene(id);
   }
   void commit(const RecordingState& next, std::optional<CommandId> cause) {
     if (state.recording == next) return;
@@ -272,13 +311,13 @@ struct Core::Impl {
 
   // Applies `edit` to one scene of a copy of the scene state and publishes it.
   template <class Edit>
-  void edit_scene(CommandId cause, SceneId id, Edit edit) {
+  void edit_scene(CommandId cause, SceneId id, Edit edit, std::uint64_t gesture = 0) {
     auto next = state.scene;
     const auto it = scene_position(next, id);
     if (it == next.scenes.end()) return reject(cause, "That scene does not exist");
     edit(*it);
     next.layout = next.active_scene()->layout;
-    commit(next, cause);
+    commit(next, cause, gesture);
   }
 
   // ---- destinations ------------------------------------------------------
@@ -394,6 +433,9 @@ struct Core::Impl {
     commit(cleared, id);
   }
 
+  void execute(CommandId id, const UndoSceneEdit&) { step_history(id, undo, redo); }
+  void execute(CommandId id, const RedoSceneEdit&) { step_history(id, redo, undo); }
+
   void execute(CommandId id, const SetLayout& c) {
     edit_scene(id, state.scene.active, [&](Scene& scene) { apply_preset(scene, c.layout); });
   }
@@ -455,7 +497,7 @@ struct Core::Impl {
       auto& layer = scene.canvas(c.canvas).layer(c.slot);
       layer.rect = c.rect;
       layer.visible = c.visible;
-    });
+    }, c.gesture);
   }
 
   void execute(CommandId id, const SetLayerOnTop& c) {
@@ -525,7 +567,7 @@ struct Core::Impl {
     if (!is_valid(c.rect)) return reject(id, "The overlay position or size is out of range");
     edit_scene(id, c.scene, [&](Scene& scene) {
       scene.overlay(c.overlay)->box(c.canvas) = {c.rect, c.visible};
-    });
+    }, c.gesture);
   }
 
   void execute(CommandId id, const RemoveOverlay& c) {

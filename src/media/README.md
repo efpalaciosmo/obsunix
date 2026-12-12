@@ -50,7 +50,7 @@ core.subscribe(binder);
   `pts = origin + n/fps` for video, `origin + n*1024/48000` for audio, where `origin` is the
   clock reading at `start()`. Outputs rebase by subtracting the first keyframe's pts.
   Source frame `pts` values are not used for composition (latest frame per slot wins, a still
-  screen simply repeats); mic blocks are concatenated in arrival order, not placed by pts.
+  screen simply repeats); audio timestamp differences drive the resampler, not the output clock.
 * **Video settings.** `set_video()` changes canvas size, frame rate and bitrate while nothing is being encoded
   (`CoreMediaBinder` passes the core's `VideoSettings`). Previews are published at 30 fps at most. Pictures over
   half a megapixel are scaled in bands on up to four threads. With synthetic sources on a 12-core desktop,
@@ -62,7 +62,9 @@ core.subscribe(binder);
 * **Same picture for both consumers.** Per canvas and tick there is one packed `Bgra8` frame; that
   `VideoFrame` goes to the canvas's `PreviewMailbox` and, sharing its storage without a copy, to its encoder. If
   nothing that is drawn has changed, the previous pixels are reused (same storage pointer, new `pts`), so a
-  hidden source never causes work and a UI can skip re-uploading when `storage` is unchanged.
+  hidden source never causes work and the studio skips re-uploading when `storage` is unchanged.
+  Both compositors recycle pixel buffers after the last reader releases them. Software composition skips
+  the initial black fill when the first drawable video layer covers the canvas.
 * **Composition on demand.** A canvas is composed while it is encoded or its preview is watched. A preview
   counts as unwatched when the UI has not taken a frame for 2 s (read from `PreviewMailbox::dropped()`); the
   mailbox then repeats the last picture at no cost, redone only when the placement of layers changes. After the
@@ -78,6 +80,10 @@ core.subscribe(binder);
   buffer is filled before real samples are released. The mic gain and mute are applied per 1024-frame chunk
   with `apply_mic_settings`, so a mute takes effect within about 21 ms even for queued audio. Missing input,
   disconnection, or underrun produces silence with unbroken timestamps. Known cost: about 45 ms of fixed mic latency.
+* **Clock drift.** Each audio source compares its resampled duration with elapsed capture time.
+  Every two seconds the timeline adjusts the resampling step using the smoothed error (at most
+  ±2000 ppm). A clock jump, new source or buffer discontinuity restarts measurement. With no
+  advancing timestamps it uses the nominal rate. The tests simulate two minutes at ±1000 ppm.
 * **Sources.** The engine accepts frames and blocks of the slot's current session only (`activate_source`);
   the first session seen is adopted if none was declared. `clear_source` blanks the slot and the ended
   session (and any older id) is never adopted again. During a replacement the old session and its last picture
@@ -220,6 +226,19 @@ before sampling.
 The screen feeder models a CPU copy; it does not measure a real PipeWire
 stream or a Wayland window. Memory includes the benchmark's synthetic inputs.
 
+### Software composition at 1080p60
+
+With pooled canvas buffers, fewer full-frame writes and constant weights for two-tap
+downscaling, the media thread used 323 instead of 410 CPU ms per second in a synthetic
+4K-to-1080p60 run (GNOME SDK 51, 12 hardware threads, x264). Both six-second windows
+produced 360 video and 282 audio packets, with no skipped ticks or preview drops.
+The benchmark takes previews from the mailbox; see the [UI measurements](../ui/README.md#verification)
+for the separate cost of displaying them.
+
+```sh
+packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds 6 --warmup 2 --canvas 1920x1080 --fps 60 --screen-fps 60 --bitrate 6000 --no-gpu --pipeline-only
+```
+
 ### Screen buffer reuse and VA-API
 
 The screen receiver now copies into a reusable allocation once the last reader
@@ -285,10 +304,8 @@ packaging/flatpak/dev.sh build-flatpak/tests/media/obsunix-media-bench --seconds
 
 ## Limitations and open checks
 
-* A/V alignment relies on arrival order for the mic (fixed ≈ 45 ms of audio latency). Placing mic audio by its capture timestamp
-  needs P2/P1 to stamp from the shared `Clock`; revisit at P7 integration.
-* No source-clock conversion, drift correction between the mic's clock and the media clock beyond bounded-buffer trimming
-  (`overflow_frames`), gain ramping, or level metering (P2).
+* Drift correction assumes timestamps advance on the media clock. It does not compensate for
+  fixed camera or microphone latency. Larger discontinuities still rely on the bounded jitter buffer.
 * A composed picture still passes through memory on its way to the preview and the encoder; handing the
   encoder a GPU surface directly is not attempted. Camera JPEG is decoded on the CPU.
 * The software fallback after a GPU encoder fails before its first packet has no test: provoking it

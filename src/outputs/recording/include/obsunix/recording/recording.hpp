@@ -11,8 +11,13 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <stop_token>
 #include <string>
 
 #include "obsunix/adapters.hpp"
@@ -36,12 +41,22 @@ struct RecordingOptions {
   // appended when that name exists.
   std::string file_prefix = "OBSUnix";
 
+  // Writer-thread notification. The session lets the host ignore stale warnings.
+  std::function<void(SessionId, bool)> low_space;
+
   // Test seams. `clock` replaces the wall clock used for the file name;
   // `before_write` runs on the muxer's thread before each chunk is written to
   // the file and may block (a stalled disk).
   std::function<std::chrono::system_clock::time_point()> clock;
   std::function<void()> before_write;
+  std::function<std::optional<std::uintmax_t>(const std::filesystem::path&)> available_bytes;
 };
+
+// Rebuild an interrupted OBSUnix recording into a new indexed MKV. Blocking:
+// run on a worker. The original is only ever opened for reading.
+std::expected<std::filesystem::path, std::string> recover_file(
+    const std::filesystem::path& input, const std::filesystem::path& folder,
+    std::stop_token stop = {});
 
 // The adapter attaches to `distributor` in start() and detaches in stop() (or
 // when the recording fails), before it finalizes the file. Destroying it

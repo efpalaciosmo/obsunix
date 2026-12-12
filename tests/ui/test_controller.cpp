@@ -612,6 +612,43 @@ OBSUNIX_TEST(recording_folder_chooser_preserves_location_on_cancel_and_submits_t
   CHECK(!rig.ctl.view().recording.choose_folder->enabled);
 }
 
+OBSUNIX_TEST(recovery_uses_the_save_folder_and_disk_warnings_follow_the_recording_session) {
+  StudioHooks hooks;
+  std::filesystem::path destination;
+  std::filesystem::path opened;
+  SessionId warning;
+  hooks.open_folder = [&](const auto& folder) { opened = folder; };
+  hooks.recover_recording = [&](const auto& folder) { destination = folder; };
+  hooks.low_space_session = [&] { return warning; };
+  StudioRig rig(std::move(hooks));
+  ready_for_outputs(rig);
+  const auto recover = control(Action::RecoverRecording);
+  rig.click(recover);
+  CHECK(destination == "/videos");
+  CHECK(!rig.ctl.view().recording.action.enabled);
+  rig.ctl.recovery_finished({});
+  rig.redraw();
+  rig.click(recover);
+  rig.ctl.recovery_finished("/videos/recovered.mkv");
+  CHECK(rig.ctl.view().recording.detail.find("recovered.mkv") != std::string::npos);
+  rig.redraw();
+  rig.click(control(Action::OpenFolder));
+  CHECK(opened == "/videos");
+  rig.click(control(Action::ToggleRecording));
+  rig.pump();
+  CHECK(!rig.has_hit(recover));
+  warning = SessionId{987654};
+  rig.ctl.tick();
+  CHECK(rig.ctl.view().recording.detail.empty());
+  warning = rig.ctl.snapshot().recording.session;
+  CHECK(rig.ctl.tick());
+  CHECK(rig.ctl.view().recording.detail_tone == Tone::Warn);
+  CHECK(rig.ctl.view().recording.action.enabled);
+  warning = {};
+  CHECK(rig.ctl.tick());
+  CHECK(rig.ctl.view().recording.detail.empty());
+}
+
 OBSUNIX_TEST(the_video_dialog_changes_one_setting_at_a_time) {
   StudioRig rig;
   CHECK_EQ(rig.ctl.view().video.summary, "720p \xC2\xB7 30 fps \xC2\xB7 3 Mbps (auto)");

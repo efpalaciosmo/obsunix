@@ -1,8 +1,10 @@
 // P4 tests: the recording adapter against the media engine's real packets, with
 // the written file demuxed and decoded to verify it.
 
+#include <spawn.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -648,4 +650,100 @@ OBSUNIX_TEST(recording_measure_a_file_cut_off_mid_recording) {
   std::printf("    cut file: opened=%d frames=%zu (of %zu) audio=%.2f s error=\"%s\"\n", probe.opened,
               probe.frames.size(), probe_file(whole).frames.size(), probe.audio_seconds, probe.error.c_str());
   CHECK(!probe.frames.empty());  // the part that was written is recoverable
+  const auto recovered = recover_file(cut, dir.path);
+  if (!recovered) std::printf("    recovery: %s\n", recovered.error().c_str());
+  REQUIRE(recovered);
+  CHECK(*recovered != cut && fs::exists(cut));
+  const auto rebuilt = probe_file(*recovered);
+  CHECK(rebuilt.opened && rebuilt.duration_s > 1.0);
+  CHECK(rebuilt.frames.size() >= 35 && rebuilt.audio_seconds > 1.0);
+}
+
+OBSUNIX_TEST(recording_low_space_preflight_warning_and_early_finalization) {
+  NEED_ENCODERS();
+  TempDir dir;
+  FakeDistributor distributor;
+  Events events;
+  std::atomic<unsigned> mib{10};
+  std::atomic<std::uint64_t> warning{0};
+  RecordingOptions options;
+  options.available_bytes = [&](const fs::path&) { return std::uintmax_t{mib.load()} << 20; };
+  options.low_space = [&](SessionId id, bool low) { warning = low ? id.value : 0; };
+  auto adapter = make_recording(distributor, options);
+  REQUIRE(adapter);
+  adapter->start(request(1, dir.path), events);
+  REQUIRE(events.wait_final(SessionId{1}));
+  CHECK(events.names().size() == 1 && events.final_of(SessionId{1}).what == "failed");
+  CHECK(dir.files().empty() && !distributor.attached());
+
+  mib = 1024;
+  adapter->start(request(2, dir.path), events);
+  distributor.feed(fixture_packets());
+  REQUIRE(wait_until([&] { return warning == 0; }));
+  mib = 400;
+  REQUIRE(wait_until([&] { return warning == 2; }, seconds(4)));
+  CHECK(distributor.attached());
+  mib = 60;
+  REQUIRE(events.wait_final(SessionId{2}, seconds(5)));
+  const auto end = events.final_of(SessionId{2});
+  REQUIRE(end.partial.has_value());
+  CHECK(end.reason.message.find("Low disk space") != std::string::npos);
+  CHECK(!distributor.attached());
+  const auto probe = probe_file(*end.partial);
+  CHECK(probe.opened && probe.frames.size() >= 85 && probe.audio_seconds > 2.8);
+}
+
+OBSUNIX_TEST(recording_recovery_preserves_invalid_inputs_and_removes_failed_copies) {
+  TempDir dir;
+  const auto original = dir.path / "broken.mkv";
+  std::ofstream(original) << "not a recording";
+  CHECK(!recover_file(original, dir.path));
+  CHECK(dir.files().size() == 1 && fs::file_size(original) == 15);
+}
+
+OBSUNIX_TEST(recording_recovery_after_process_interruption) {
+  NEED_ENCODERS();
+  if (const char* folder = std::getenv("OBSUNIX_TEST_CRASH_FOLDER")) {
+    FakeDistributor distributor;
+    Events events;
+    auto adapter = make_recording(distributor);
+    REQUIRE(adapter);
+    adapter->start(request(1, folder), events);
+    distributor.feed(fixture_packets());
+    std::uintmax_t payload = 0;
+    for (const auto& packet : fixture_packets()) payload += packet.data->size();
+    REQUIRE(wait_until([&] {
+      for (const auto& file : fs::directory_iterator(folder))
+        if (file.file_size() > payload * 3 / 4) return true;
+      return false;
+    }, seconds(5)));
+    std::raise(SIGKILL);  // no destructors, EOS, seek index or duration
+    return;
+  }
+
+  TempDir dir;
+  // Start with a fresh GStreamer runtime, not a fork of its running threads.
+  std::string setting = "OBSUNIX_TEST_CRASH_FOLDER=" + dir.path.string();
+  std::vector<char*> env;
+  for (char** e = environ; *e; ++e) env.push_back(*e);
+  env.push_back(setting.data());
+  env.push_back(nullptr);
+  char exe[] = "/proc/self/exe";
+  char filter[] = "recording_recovery_after_process_interruption";
+  char* args[] = {exe, filter, nullptr};
+  pid_t pid;
+  REQUIRE(::posix_spawn(&pid, exe, nullptr, nullptr, args, env.data()) == 0);
+  int status = 0;
+  REQUIRE(::waitpid(pid, &status, 0) == pid);
+  REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+  REQUIRE(dir.files().size() == 1);
+  const auto original = dir.files().front();
+  const auto bytes = fs::file_size(original);
+  auto recovered = recover_file(original, dir.path);
+  if (!recovered) std::printf("    recovery: %s\n", recovered.error().c_str());
+  REQUIRE(recovered);
+  CHECK(dir.files().size() == 2 && fs::file_size(original) == bytes);
+  const auto probe = probe_file(*recovered);
+  CHECK(probe.opened && probe.duration_s > 0.5);
+  CHECK(probe.frames.size() > 15 && probe.audio_rms > 0.2);
 }

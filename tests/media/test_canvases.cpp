@@ -327,6 +327,26 @@ OBSUNIX_TEST(canvases_nobody_watches_or_encodes_are_not_composed) {
   CHECK(is_color(decoded_pixel(v.frames.at(0), 90, 160), kGreen, 24));
 }
 
+OBSUNIX_TEST(fast_video_clocks_suspend_unwatched_previews_after_two_seconds) {
+  for (auto fps : {60u, 120u}) {
+    auto cfg = test_config();
+    cfg.fps = fps;
+    Rig rig(cfg, false);
+    auto feed = [&] {
+      rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(320, 180, kRed));
+    };
+    rig.run(milliseconds(2200), feed);
+    const auto idle = rig.engine->stats().compositions;
+    CHECK(idle >= 59 && idle <= 62);
+    rig.run(milliseconds(500), feed);
+    CHECK_EQ(rig.engine->stats().compositions, idle);
+    rig.preview.take();
+    rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(320, 180, kGreen));
+    rig.run(milliseconds(100));
+    CHECK(is_color(pixel(take(rig.preview), 160, 90), kGreen));
+  }
+}
+
 OBSUNIX_TEST(canvases_a_hidden_source_does_not_cause_recomposition) {
   Rig rig;  // ScreenOnly: the camera is hidden on both canvases
   rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(640, 360, kRed));

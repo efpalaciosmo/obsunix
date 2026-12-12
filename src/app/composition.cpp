@@ -23,7 +23,7 @@
 namespace obsunix::app {
 namespace {
 
-// Offers the compositor the frame rate the video settings can use.
+// Pace active screen shares at the frame rate the video settings can use.
 class CaptureRate final : public StateObserver {
  public:
   void on_snapshot(const Snapshot& snapshot) override { set(snapshot.video); }

@@ -318,6 +318,8 @@ void build_scenes(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   }
   s.anchor = s.rows.empty() ? 0 : std::min(ui.scene_anchor, s.rows.size() - 1);
   const bool busy = ui.pending.scene_list;
+  s.undo = {"Undo", snap.scene.can_undo && !busy};
+  s.redo = {"Redo", snap.scene.can_redo && !busy};
   const bool any = !s.rows.empty();
   s.create = {"New", true, busy, false, Tone::Neutral};
   s.duplicate = {"Duplicate", any, busy, false, Tone::Neutral};
@@ -370,7 +372,7 @@ void build_location(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   v.location.cursor = std::min(ui.location.cursor, v.location.text.size());
   v.location.placeholder = ui.typed_location ? "/path/to/folder" : "No folder chosen";
   v.location.enabled = ui.typed_location && !recording_busy(snap.recording.phase) &&
-                       !ui.choosing_recording_folder;
+                       !ui.choosing_recording_folder && !ui.recovering;
 }
 
 void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -390,6 +392,10 @@ void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
       o.status = {"Recording", Tone::Bad};
       o.elapsed = format_elapsed(ui.now - r.since);
       o.action = {"Stop recording", true, false, true, Tone::Bad};
+      if (r.session && ui.low_space_session == r.session) {
+        o.detail = "Low disk space: 512 MiB or less left. Recording stops at 64 MiB.";
+        o.detail_tone = Tone::Warn;
+      }
       break;
     case RecordingPhase::Finalizing:
       o.status = {"Finalizing\xE2\x80\xA6", Tone::Warn};
@@ -429,11 +435,32 @@ void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   }
   if (!o.hint.empty()) o.action.enabled = false;
   if (ui.can_choose_recording_folder) {
-    o.choose_folder = Button{"Browse…", !recording_busy(r.phase) && !ui.choosing_recording_folder,
+    o.choose_folder = Button{"Browse…", !recording_busy(r.phase) && !ui.choosing_recording_folder && !ui.recovering,
                              ui.choosing_recording_folder, false, Tone::Neutral};
     if (ui.choosing_recording_folder) o.action.enabled = false;
   }
-  o.show_open_folder = ui.can_open_folder && r.phase == RecordingPhase::Saved && r.saved_path;
+  o.show_open_folder = ui.can_open_folder && (r.saved_path || r.partial_path);
+  if (ui.can_recover && !recording_busy(r.phase) && !ui.pending.recording_start) {
+    o.recover = Button{"Recover…", !ui.choosing_recording_folder && !ui.recovering &&
+                                      !ui.location.text.empty(), ui.recovering, false, Tone::Neutral};
+    if (ui.recovering) {
+      o.action.enabled = false;
+      o.show_open_folder = false;
+      o.status = {"Recovering", Tone::Accent};
+      o.detail = "Recovering to a new MKV in the save folder…";
+      o.detail_tone = Tone::Neutral;
+    } else if (!ui.recovery_error.empty()) {
+      o.status = {"Recovery failed", Tone::Bad};
+      o.detail = ui.recovery_error;
+      o.detail_tone = Tone::Bad;
+      o.show_open_folder = false;
+    } else if (!ui.recovered_path.empty()) {
+      o.status = {"Recovered", Tone::Good};
+      o.detail = "Recovered to " + ui.recovered_path.string();
+      o.detail_tone = Tone::Good;
+      o.show_open_folder = ui.can_open_folder;
+    }
+  }
   o.open_folder = {"Open folder", true, false, false, Tone::Neutral};
 }
 
@@ -678,8 +705,7 @@ void build_video(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   if (d.locked) {
     d.hint = "Stop recording and broadcasting to change these.";
   } else if (video.fps > 30) {
-    d.hint = "60 fps needs much more CPU. A screen shared before choosing it stays at 30 "
-             "until you share it again.";
+    d.hint = "60 fps uses more CPU. Active shares follow the new rate if the source supports it.";
   } else if (video.resolution == Resolution::P1080) {
     d.hint = "1080p needs more CPU and upload speed than 720p.";
   } else {
@@ -1180,6 +1206,8 @@ std::vector<ControlId> focus_order(const StudioView& v) {
   }
 
   // Left column: scenes, overlays, then layers.
+  add(control(Action::UndoScene), v.scenes.undo.enabled);
+  add(control(Action::RedoScene), v.scenes.redo.enabled);
   for (const auto& row : v.scenes.rows) add(control(Action::SelectScene, row.id));
   add(control(Action::NewScene), v.scenes.create.enabled);
   add(control(Action::DuplicateScene), v.scenes.duplicate.enabled);
@@ -1224,6 +1252,7 @@ std::vector<ControlId> focus_order(const StudioView& v) {
   add(control(Action::ChooseRecordingFolder),
       v.recording.choose_folder && v.recording.choose_folder->enabled);
   add(control(Action::ToggleRecording), v.recording.action.enabled);
+  add(control(Action::RecoverRecording), v.recording.recover && v.recording.recover->enabled);
   add(control(Action::OpenFolder), v.recording.show_open_folder);
   if (v.chat) {
     add(control(Action::BroadcastTab, std::int64_t{0}));

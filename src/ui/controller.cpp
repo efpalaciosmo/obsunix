@@ -37,6 +37,7 @@ StudioController::StudioController(SubmitFn submit, const Clock& clock, StudioHo
     : submit_(std::move(submit)), clock_(clock), hooks_(std::move(hooks)) {
   ui_.can_open_folder = static_cast<bool>(hooks_.open_folder);
   ui_.can_choose_recording_folder = static_cast<bool>(hooks_.choose_recording_folder);
+  ui_.can_recover = static_cast<bool>(hooks_.recover_recording);
   ui_.can_choose_image = static_cast<bool>(hooks_.choose_image);
   ui_.typed_location = hooks_.typed_location;
   ui_.keys_saved = hooks_.keys_saved;
@@ -169,15 +170,25 @@ StudioView StudioController::view() const { return build_view(snapshot_, local()
 bool StudioController::take_dirty() { return std::exchange(dirty_, false); }
 
 bool StudioController::tick() {
+  const auto previous = ui_.low_space_session;
+  if (hooks_.low_space_session) ui_.low_space_session = hooks_.low_space_session();
   const auto v = view();
   std::string elapsed = v.recording.elapsed;
   for (const auto& row : v.broadcast.rows) elapsed += "|" + row.elapsed;
-  if (elapsed != shown_elapsed_) {
+  if (previous != ui_.low_space_session || elapsed != shown_elapsed_) {
     shown_elapsed_ = elapsed;
     mark();
     return true;
   }
   return false;
+}
+
+void StudioController::recovery_finished(std::filesystem::path saved, std::string error) {
+  if (!ui_.recovering) return;
+  ui_.recovering = false;
+  ui_.recovered_path = std::move(saved);
+  ui_.recovery_error = std::move(error);
+  mark();
 }
 
 void StudioController::recording_folder_chosen(std::filesystem::path folder, std::string error) {
@@ -421,6 +432,7 @@ void StudioController::edit_layer(const LayerEdit& edit) {
     sent_layer_.reset();
   }
   ui_.layer_edit = edit;
+  ui_.layer_edit->gesture = drag_ ? gesture_ : 0;
   flush_layer();
   mark();
 }
@@ -431,9 +443,9 @@ void StudioController::flush_layer() {
   sent_layer_ = e;
   layer_in_flight_ = true;
   if (e.overlay) {
-    submit(SetOverlayBox{e.scene, e.canvas, e.overlay, e.rect, e.visible});
+    submit(SetOverlayBox{e.scene, e.canvas, e.overlay, e.rect, e.visible, e.gesture});
   } else {
-    submit(SetLayer{e.scene, e.canvas, e.slot, e.rect, e.visible});
+    submit(SetLayer{e.scene, e.canvas, e.slot, e.rect, e.visible, e.gesture});
   }
 }
 
@@ -765,7 +777,9 @@ void StudioController::save_destination() {
 // -------------------------------------------------------------- actions ----
 
 void StudioController::start_recording() {
-  if (ui_.pending.recording_start || ui_.choosing_recording_folder) return;
+  if (ui_.pending.recording_start || ui_.choosing_recording_folder || ui_.recovering) return;
+  ui_.recovered_path.clear();
+  ui_.recovery_error.clear();
   if (ui_.location.dirty && !ui_.location.text.empty()) {
     submit(SetRecordingLocation{ui_.location.text});
     ui_.location.dirty = false;
@@ -799,6 +813,21 @@ void StudioController::activate(ControlId id) {
   switch (id.action) {
     case Action::None: break;
 
+    case Action::UndoScene:
+    case Action::RedoScene: {
+      const bool undo = id.action == Action::UndoScene;
+      if (drag_ || ui_.pending.scene_list) break;
+      if (undo ? !snapshot_.scene.can_undo && !ui_.layer_edit : !snapshot_.scene.can_redo) break;
+      // Queue the last position before undo, even between release and settle.
+      layer_in_flight_ = false;
+      flush_layer();
+      ui_.layer_edit.reset();
+      sent_layer_.reset();
+      ui_.pending.scene_list = true;
+      if (undo) submit(UndoSceneEdit{});
+      else submit(RedoSceneEdit{});
+      break;
+    }
     case Action::SelectScene:
       if (scene_of == snapshot_.scene.active || ui_.pending.scene == scene_of) break;
       ui_.pending.scene = scene_of;
@@ -1019,6 +1048,15 @@ void StudioController::activate(ControlId id) {
       }
       break;
     }
+    case Action::RecoverRecording:
+      if (const auto button = view().recording.recover; button && button->enabled) {
+        ui_.recovering = true;
+        ui_.recovered_path.clear();
+        ui_.recovery_error.clear();
+        mark();
+        hooks_.recover_recording(ui_.location.text);
+      }
+      break;
     case Action::ChooseRecordingFolder:
       if (const auto button = view().recording.choose_folder; button && button->enabled) {
         ui_.choosing_recording_folder = true;
@@ -1027,8 +1065,11 @@ void StudioController::activate(ControlId id) {
       }
       break;
     case Action::OpenFolder:
-      if (hooks_.open_folder && snapshot_.recording.saved_path) {
-        hooks_.open_folder(snapshot_.recording.saved_path->parent_path());
+      if (hooks_.open_folder) {
+        const auto& r = snapshot_.recording;
+        if (!ui_.recovered_path.empty()) hooks_.open_folder(ui_.recovered_path.parent_path());
+        else if (r.saved_path) hooks_.open_folder(r.saved_path->parent_path());
+        else if (r.partial_path) hooks_.open_folder(r.partial_path->parent_path());
       }
       break;
 
@@ -1401,6 +1442,9 @@ void StudioController::key_press(const KeyEvent& e) {
     return edit_key(e, *field);
   }
 
+  if (e.ctrl && !e.alt && (e.key == Key::Z || e.key == Key::Y)) {
+    return activate(control(e.shift || e.key == Key::Y ? Action::RedoScene : Action::UndoScene));
+  }
   switch (e.key) {
     case Key::Tab: return move_focus(e.shift ? -1 : 1);
     case Key::Escape:
@@ -1409,11 +1453,11 @@ void StudioController::key_press(const KeyEvent& e) {
         auto layer = drag_->overlay ? current_overlay(drag_->canvas, drag_->overlay)
                                     : current_layer(drag_->canvas, drag_->slot);
         const auto origin = drag_->origin;
-        cancel_drag();
         if (layer && layer->rect != origin) {
           layer->rect = origin;
           edit_layer(*layer);
         }
+        cancel_drag();
         mark();
       } else if (ui_.notice) {
         ui_.notice.reset();
@@ -1579,6 +1623,7 @@ void StudioController::pointer_press(float x, float y) {
                                         : current_layer(canvas, hit->slot);
         if (layer) {
           select(*layer);
+          ++gesture_;
           drag_ = Drag{layer->scene, canvas, hit->slot, hit->overlay, hit->handle,
                        x,            y,      layer->rect, area,       false};
         }

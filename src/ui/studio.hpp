@@ -18,8 +18,10 @@
 // window and no output is active; with an output running, closing first offers
 // to keep the studio open or to stop the outputs and close once they finish.
 
+#include <expected>
 #include <functional>
 #include <optional>
+#include <stop_token>
 #include <string>
 
 #include "controller.hpp"
@@ -36,6 +38,9 @@ struct StudioConfig {
   Size initial_size{1280, 800};
   std::string font_family = "JetBrainsMono Nerd Font";
   StudioHooks hooks;
+  // Runs on the file chooser's worker with the selected file and save folder.
+  std::function<std::expected<std::filesystem::path, std::string>(
+      const std::filesystem::path&, const std::filesystem::path&, std::stop_token)> recover;
   // Polled while the window redraws; the microphone's input level in 0..1.
   std::function<std::optional<float>()> mic_level;
   // The same for the system audio.

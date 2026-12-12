@@ -671,7 +671,8 @@ void run_pipeline(const Options& o) {
     if (o.preview_hz <= 0) return;
     const auto period = std::chrono::nanoseconds(static_cast<std::int64_t>(1e9 / o.preview_hz));
     auto next = Steady::now();
-    const FrameStorage* last = nullptr;
+    // An allocator can reuse a released frame's address between preview ticks.
+    std::weak_ptr<const FrameStorage> last;
     std::uint64_t taken = 0, distinct = 0;
     while (!stop.load()) {
       std::this_thread::sleep_until(next);
@@ -679,8 +680,8 @@ void run_pipeline(const Options& o) {
       vertical_preview.take();
       if (auto f = preview.take()) {
         ++taken;
-        if (f->storage.get() != last) ++distinct;
-        last = f->storage.get();
+        if (f->storage != last.lock()) ++distinct;
+        last = f->storage;
       }
     }
     std::lock_guard l(totals_mutex);
@@ -760,9 +761,10 @@ void run_pipeline(const Options& o) {
   for (const CanvasId id : kAllCanvases) {
     const auto& a = st1.canvases[canvas_index(id)];
     const auto& b = st0.canvases[canvas_index(id)];
-    std::printf("    %-10s composed %llu, video packets %llu, preview dropped %llu\n",
+    std::printf("    %-10s composed %llu, video packets %llu, GPU handoffs %llu, preview dropped %llu\n",
                 std::string(to_string(id)).c_str(), (unsigned long long)d(a.compositions, b.compositions),
                 (unsigned long long)d(a.video_packets, b.video_packets),
+                (unsigned long long)d(a.direct_frames, b.direct_frames),
                 (unsigned long long)d(a.preview_frames_dropped, b.preview_frames_dropped));
   }
   std::printf("  video packets %llu (expected ~%.0f per encoded canvas), audio packets %llu, keyframes %llu\n",

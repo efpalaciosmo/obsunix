@@ -142,6 +142,13 @@ OBSUNIX_TEST(a_drag_sends_at_most_one_set_layer_per_pump) {
   rig.pump();
   CHECK_EQ(rig.count("SetLayer"), 4);
   CHECK(!rig.ctl.take_dirty());  // idle again: nothing to redraw
+
+  rig.ctl.key_press({Key::Z, false, true});
+  rig.pump();
+  CHECK_EQ(rig.layer(H, kCamera).rect, start);
+  rig.click(control(Action::RedoScene));
+  rig.pump();
+  CHECK(near(rig.layer(H, kCamera).rect.x, start.x - 0.45f));
 }
 
 OBSUNIX_TEST(escape_puts_a_dragged_layer_back) {
@@ -156,6 +163,9 @@ OBSUNIX_TEST(escape_puts_a_dragged_layer_back) {
   rig.pump();
   rig.pump();
   CHECK_EQ(rig.layer(H, kCamera).rect, start);
+  rig.click(control(Action::UndoScene));
+  rig.pump();
+  CHECK_EQ(rig.scene().layout, Layout::ScreenOnly);  // no canceled drag in history
 }
 
 OBSUNIX_TEST(the_focused_preview_moves_and_resizes_with_the_arrows) {

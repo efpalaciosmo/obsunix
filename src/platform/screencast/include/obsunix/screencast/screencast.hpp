@@ -26,8 +26,8 @@ BackendSupport backend_support() noexcept;
 
 // `sink` receives frames of opened sessions (may be null). `clock` supplies a
 // timestamp for frames whose buffers carry none and must outlive the adapter.
-// `max_fps` (30 when null) is read each time a stream connects: raising it
-// affects sources selected afterwards. While `direct` answers true the sink can
+// `max_fps` (30 when null) limits delivery even on active shares.
+// While `direct` answers true the sink can
 // read DMA-BUF frames on the GPU, so they are not copied into memory first.
 std::unique_ptr<CaptureAdapter> make_desktop_screencast_adapter(
     VideoSink* sink, const Clock& clock,

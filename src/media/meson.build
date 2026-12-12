@@ -41,6 +41,12 @@ media_gpu_deps = []
 if media_egl_dep.found()
   media_gpu_args += '-DOBSUNIX_MEDIA_HAVE_EGL'
   media_gpu_deps += media_egl_dep
+  va_gst = dependency('gstreamer-va-1.0', version: '>=1.24', required: false)
+  va_lib = dependency('libva', required: false)
+  if va_gst.found() and va_lib.found()
+    media_gpu_deps += [va_gst, va_lib]
+    media_gpu_args += ['-DOBSUNIX_MEDIA_HAVE_VA', '-DGST_USE_UNSTABLE_API']
+  endif
 endif
 
 if have_gstreamer

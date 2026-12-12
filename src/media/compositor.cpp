@@ -11,6 +11,8 @@
 #include <mutex>
 #include <thread>
 
+#include "output_pool.hpp"
+
 namespace obsunix::media {
 
 namespace {
@@ -192,7 +194,8 @@ void blit_taps(const Fetch& fetch, const std::vector<Taps>& xt, const std::vecto
       for (int j = 0; j < (Fixed ? Fixed : ty.count); ++j) {
         for (int i = 0; i < (Fixed ? Fixed : tx.count); ++i) {
           const Rgb p = fetch(tx.index[i], ty.index[j]);
-          const std::int32_t w = tx.weight[i] * ty.weight[j];
+          // Two-tap downscaling always assigns equal weights on both axes.
+          const std::int32_t w = Fixed == 2 ? 128 * 128 : tx.weight[i] * ty.weight[j];
           b += p.b * w;
           g += p.g * w;
           r += p.r * w;
@@ -250,8 +253,11 @@ void draw(const VideoFrame& f, Rect dst, Rect clip, std::byte* canvas, std::size
         const auto skip_y = static_cast<std::size_t>(clip.y - dst.y);
         for (std::uint32_t y = 0; y < clip.height; ++y) {
           auto* out = canvas + static_cast<std::size_t>(clip.y + y) * canvas_stride + static_cast<std::size_t>(clip.x) * 4;
-          std::memcpy(out, p0.data() + (skip_y + y) * s0 + skip_x, std::size_t{clip.width} * 4);
-          for (std::uint32_t x = 0; x < clip.width; ++x) out[x * 4 + 3] = std::byte{255};
+          const auto* in = p0.data() + (skip_y + y) * s0 + skip_x;
+          for (std::uint32_t x = 0; x < clip.width; ++x) {
+            std::memcpy(out + x * 4, in + x * 4, 4);
+            out[x * 4 + 3] = std::byte{255};
+          }
         }
         return;
       }
@@ -372,7 +378,7 @@ bool is_valid_frame(const VideoFrame& f) noexcept {
 }
 
 Compositor::Compositor(std::uint32_t width, std::uint32_t height)
-    : canvas_{width, height} {}
+    : canvas_{width, height}, pool_(std::make_shared<OutputPool>()) {}
 
 VideoFrame Compositor::compose(const CanvasScene& scene, const VideoFrame* screen,
                                const VideoFrame* camera, MediaTime pts) const {
@@ -385,13 +391,23 @@ VideoFrame Compositor::compose(const CanvasScene& scene, const VideoFrame* scree
 VideoFrame Compositor::compose(const std::vector<Placement>& plan, const VideoFrame* screen,
                                const VideoFrame* camera, MediaTime pts) const {
   const std::size_t stride = std::size_t{canvas_.width} * 4;
-  std::vector<std::byte> bytes(stride * canvas_.height);
-  // Opaque black background.
-  for (std::size_t i = 3; i < bytes.size(); i += 4) bytes[i] = std::byte{255};
+  auto storage = pool_->take(stride * canvas_.height);
+  auto* bytes = storage->writable();
+  // A full-canvas video layer writes every channel, including alpha. Only
+  // clear if the first drawable layer needs a background, or none draws.
+  bool initialized = false;
+  const auto clear = [&] {
+    constexpr std::byte black[] = {std::byte{0}, std::byte{0}, std::byte{0}, std::byte{255}};
+    for (std::size_t i = 0; i < stride * canvas_.height; i += 4) {
+      std::memcpy(bytes + i, black, 4);
+    }
+    initialized = true;
+  };
 
   for (const Placement& p : plan) {
     if (p.overlay) {
-      blend(p, clip_to(canvas_, p.destination), bytes.data(), stride);
+      if (!initialized) clear();
+      blend(p, clip_to(canvas_, p.destination), bytes, stride);
       continue;
     }
     const VideoFrame* source = p.slot == SourceSlot::Screen ? screen : camera;
@@ -400,8 +416,11 @@ VideoFrame Compositor::compose(const std::vector<Placement>& plan, const VideoFr
     if (!source || !is_valid_frame(*source) || clip.width == 0 || source->storage->bytes().empty()) {
       continue;
     }
-    draw(*source, p.destination, clip, bytes.data(), stride);
+    if (!initialized && (clip.width != canvas_.width || clip.height != canvas_.height)) clear();
+    draw(*source, p.destination, clip, bytes, stride);
+    initialized = true;
   }
+  if (!initialized) clear();
 
   VideoFrame out;
   out.width = canvas_.width;
@@ -409,7 +428,7 @@ VideoFrame Compositor::compose(const std::vector<Placement>& plan, const VideoFr
   out.format = PixelFormat::Bgra8;
   out.pts = pts;
   out.planes[0] = {0, static_cast<std::uint32_t>(stride)};
-  out.storage = std::make_shared<const MemoryFrameStorage>(std::move(bytes));
+  out.storage = std::move(storage);
   return out;
 }
 

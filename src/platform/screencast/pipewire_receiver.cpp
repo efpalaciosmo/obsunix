@@ -13,6 +13,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <map>
@@ -147,6 +148,7 @@ class Receiver final : public StreamReceiver {
       loans_->loop = nullptr;
     }
     pw_thread_loop_stop(loop_);
+    if (timer_) pw_loop_destroy_source(pw_thread_loop_get_loop(loop_), timer_);
     if (stream_) {
       spa_hook_remove(&stream_hook_);
       pw_stream_destroy(stream_);
@@ -213,10 +215,10 @@ class Receiver final : public StreamReceiver {
     std::uint8_t storage[1024];
     spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
     const spa_rectangle def_size{1920, 1080}, min_size{1, 1}, max_size{16384, 16384};
-    // Frames beyond the rate the media engine composes at are read and copied
-    // (33 MB each at 4K) only to be dropped. Ask the compositor for no more
-    // than that; a source that is slower is still accepted.
-    const spa_fraction max_rate{max_fps_ ? max_fps_->load() : 30u, 1};
+    // A fixed-rate producer may keep the initial negotiation for the entire
+    // portal grant. Negotiate headroom once and pace delivery before copying.
+    if (max_fps_) timer_ = pw_loop_add_timer(pw_thread_loop_get_loop(loop_), on_timer, this);
+    const spa_fraction max_rate{max_fps_ ? 60u : 30u, 1};
     const spa_fraction def_rate = max_rate, min_rate{0, 1};
     // Two offers, preferred first. Some compositors (niri) share DMA-BUFs only;
     // linear ones can be mapped and copied by the CPU, so that is the single
@@ -350,13 +352,40 @@ class Receiver final : public StreamReceiver {
     auto* self = static_cast<Receiver*>(data);
     if (self->stopping_) return;
     // Keep only the newest queued buffer; older ones go straight back.
-    pw_buffer* newest = nullptr;
     while (pw_buffer* next = pw_stream_dequeue_buffer(self->stream_)) {
-      if (newest) pw_stream_queue_buffer(self->stream_, newest);
-      newest = next;
+      if (self->pending_) pw_stream_queue_buffer(self->stream_, self->pending_);
+      self->pending_ = next;
     }
-    if (!newest) return;
-    if (!self->deliver(newest)) pw_stream_queue_buffer(self->stream_, newest);
+    self->dispatch();
+  }
+
+  static void on_timer(void* data, std::uint64_t) {
+    auto* self = static_cast<Receiver*>(data);
+    if (!self->stopping_) self->dispatch();
+  }
+
+  void dispatch() {
+    if (!pending_) return;
+    if (timer_) {
+      const auto rate = std::clamp(max_fps_->load(), 1u, 60u);
+      const auto now = clock_.now();
+      const auto period = MediaTime(1'000'000'000 / rate);
+      if (rate != last_rate_) {
+        last_rate_ = rate;
+        due_ = now;
+      }
+      // Keep the last change even if the desktop goes still before the
+      // deadline. A newer buffer can replace it without any pixel copy.
+      if (now < due_) {
+        timespec delay{0, (due_ - now).count()};
+        if (pw_loop_update_timer(pw_thread_loop_get_loop(loop_), timer_, &delay, nullptr, false) >= 0)
+          return;
+      }
+      due_ = now - due_ >= period ? now + period : due_ + period;
+    }
+    auto* newest = pending_;
+    pending_ = nullptr;
+    if (!deliver(newest)) pw_stream_queue_buffer(stream_, newest);
   }
 
   static void on_add_buffer(void* data, pw_buffer*) { ++static_cast<Receiver*>(data)->buffers_; }
@@ -364,6 +393,7 @@ class Receiver final : public StreamReceiver {
   static void on_remove_buffer(void* data, pw_buffer* buffer) {
     auto* self = static_cast<Receiver*>(data);
     --self->buffers_;
+    if (self->pending_ == buffer) self->pending_ = nullptr;
     self->loans_->out.erase(buffer);
   }
 
@@ -494,6 +524,10 @@ class Receiver final : public StreamReceiver {
   pw_context* context_ = nullptr;
   pw_core* core_ = nullptr;
   pw_stream* stream_ = nullptr;
+  spa_source* timer_ = nullptr;
+  pw_buffer* pending_ = nullptr;
+  MediaTime due_{};
+  std::uint32_t last_rate_ = 0;
   spa_hook core_hook_{};
   spa_hook stream_hook_{};
   std::atomic<bool> stopping_{false};

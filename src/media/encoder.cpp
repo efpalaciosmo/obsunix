@@ -5,6 +5,12 @@
 #include <gst/gst.h>
 #include <gst/video/video-event.h>
 
+#ifdef OBSUNIX_MEDIA_HAVE_VA
+#include <gst/va/gstva.h>
+#include <va/va_drmcommon.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -13,6 +19,8 @@
 #include <mutex>
 #include <optional>
 #include <sstream>
+
+#include "obsunix/media/gpu_compositor.hpp"
 
 namespace obsunix::media {
 
@@ -299,7 +307,120 @@ std::expected<EncoderInfo, Reason> select_encoders(const std::string& video_over
 
 // ------------------------------------------------------------ pipeline ----
 
+#ifdef OBSUNIX_MEDIA_HAVE_VA
+namespace {
+
+// Use the postprocessor's display rather than guessing a render node. A
+// surface can be reused only after every downstream buffer has let go of it.
+struct VaTargets {
+  struct Surface {
+    EncoderTarget target;
+    GstMemory* memory = nullptr;
+    ~Surface() {
+      if (target.buffer.fd >= 0) ::close(target.buffer.fd);
+      if (memory) gst_memory_unref(memory);
+    }
+  };
+  GstAllocator* allocator = nullptr;
+  std::array<Surface, 8> pool;
+  Surface* current = nullptr;
+  bool enabled = false;
+  bool va_caps = false;
+
+  ~VaTargets() {
+    if (allocator) gst_object_unref(allocator);
+  }
+
+  bool init(GstElement* src, const EncoderConfig& cfg) {
+    GstPad* pad = gst_element_get_static_pad(src, "src");
+    GstQuery* query = gst_query_new_context(GST_VA_DISPLAY_HANDLE_CONTEXT_TYPE_STR);
+    GstContext* context = nullptr;
+    if (gst_pad_peer_query(pad, query)) gst_query_parse_context(query, &context);
+    GstVaDisplay* display = nullptr;
+    if (context) {
+      const char* path = gst_structure_get_string(gst_context_get_structure(context), "path");
+      gst_context_get_va_display(context, "obsunix", path, &display);
+    }
+    gst_query_unref(query);
+    gst_object_unref(pad);
+    if (!display) return false;
+    auto* formats = g_array_new(FALSE, FALSE, sizeof(GstVideoFormat));
+    GstVideoFormat format = GST_VIDEO_FORMAT_BGRA;
+    g_array_append_val(formats, format);
+    allocator = gst_va_allocator_new(display, formats);
+    gst_object_unref(display);
+    GstVideoInfo info;
+    return allocator && gst_video_info_set_format(&info, format, cfg.width, cfg.height) &&
+           gst_va_allocator_set_format(allocator, &info, VA_SURFACE_ATTRIB_USAGE_HINT_VPP_READ,
+                                       GST_VA_FEATURE_DISABLED);
+  }
+
+  bool allocate(Surface& s) {
+    s.memory = gst_va_allocator_alloc(allocator);
+    if (!s.memory) return false;
+    auto display = gst_va_display_get_va_dpy(gst_va_allocator_peek_display(allocator));
+    VADRMPRIMESurfaceDescriptor desc{};
+    if (vaExportSurfaceHandle(display, gst_va_memory_get_surface(s.memory),
+                              VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
+                              VA_EXPORT_SURFACE_WRITE_ONLY | VA_EXPORT_SURFACE_COMPOSED_LAYERS,
+                              &desc) != VA_STATUS_SUCCESS) return false;
+    const auto& layer = desc.layers[0];
+    if (desc.num_objects != 1 || desc.num_layers != 1 || layer.num_planes != 1 ||
+        layer.drm_format != VA_FOURCC('A', 'R', '2', '4')) {
+      for (unsigned n = 0; n < desc.num_objects; ++n) ::close(desc.objects[n].fd);
+      return false;
+    }
+    s.target.buffer = {desc.objects[0].fd, layer.offset[0], layer.pitch[0], desc.objects[0].drm_format_modifier};
+    return true;
+  }
+
+  EncoderTarget* prepare(GstElement* src, const EncoderConfig& cfg) {
+    if (current && !current->target.written) enabled = false;  // EGL refused the export
+    current = nullptr;
+    if (!enabled) return nullptr;
+    if (!allocator && !init(src, cfg)) {
+      enabled = false;
+      return nullptr;
+    }
+    for (auto& s : pool) {
+      if (s.memory && GST_MINI_OBJECT_REFCOUNT_VALUE(s.memory) != 1) continue;
+      // VPP may still be reading a surface after dropping its input buffer.
+      if (s.memory) {
+        auto display = gst_va_display_get_va_dpy(gst_va_allocator_peek_display(allocator));
+        if (vaSyncSurface(display, gst_va_memory_get_surface(s.memory)) != VA_STATUS_SUCCESS) continue;
+      } else if (!allocate(s)) {
+        enabled = false;
+        return nullptr;
+      }
+      current = &s;
+      s.target.written = false;
+      return &s.target;
+    }
+    return nullptr;
+  }
+
+  GstBuffer* buffer(GstElement* src) {
+    const bool direct = current && current->target.written;
+    if (direct != va_caps) {
+      auto* caps = gst_caps_make_writable(gst_app_src_get_caps(GST_APP_SRC(src)));
+      gst_caps_set_features(caps, 0, direct ? gst_caps_features_new("memory:VAMemory", nullptr) : nullptr);
+      gst_app_src_set_caps(GST_APP_SRC(src), caps);
+      gst_caps_unref(caps);
+      va_caps = direct;
+    }
+    if (!direct) return nullptr;
+    GstBuffer* buf = gst_buffer_new();
+    gst_buffer_append_memory(buf, gst_memory_ref(current->memory));
+    return buf;
+  }
+};
+}  // namespace
+#endif
+
 struct EncoderPipeline::Impl {
+#ifdef OBSUNIX_MEDIA_HAVE_VA
+  VaTargets targets;
+#endif
   EncoderConfig config;
   MediaTime origin{};
   Callbacks callbacks;
@@ -484,6 +605,10 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
       return std::unexpected(Reason{ErrorKind::Internal, "encoder graph is missing an element"});
     }
     tune_hardware_encoder(impl->venc, info.video_element, c);
+#ifdef OBSUNIX_MEDIA_HAVE_VA
+    impl->targets.enabled = family_of(info.video_element) == Family::Va &&
+                            info.video_convert.find("postproc") != std::string::npos;
+#endif
     GstAppSinkCallbacks cbs{};
     cbs.new_sample = video_sample;
     gst_app_sink_set_callbacks(GST_APP_SINK(impl->vsink), &cbs, impl.get(), nullptr);
@@ -509,20 +634,36 @@ std::expected<std::unique_ptr<EncoderPipeline>, Reason> EncoderPipeline::create(
   return std::unique_ptr<EncoderPipeline>(new EncoderPipeline(std::move(impl)));
 }
 
-void EncoderPipeline::push_video(const VideoFrame& frame, MediaTime pts) {
+EncoderTarget* EncoderPipeline::prepare_target() {
+#ifdef OBSUNIX_MEDIA_HAVE_VA
+  return impl_->targets.prepare(impl_->vsrc, impl_->config);
+#else
+  return nullptr;
+#endif
+}
+
+bool EncoderPipeline::push_video(const VideoFrame& frame, MediaTime pts) {
   Impl& i = *impl_;
-  if (i.finished.load() || !i.vsrc || !frame.storage) return;
-  const auto bytes = frame.storage->bytes();
-  auto* holder = new std::shared_ptr<const FrameStorage>(frame.storage);
-  GstBuffer* buf = gst_buffer_new_wrapped_full(
-      GST_MEMORY_FLAG_READONLY, const_cast<std::byte*>(bytes.data()), bytes.size(), 0,
-      bytes.size(), holder,
-      [](gpointer p) { delete static_cast<std::shared_ptr<const FrameStorage>*>(p); });
+  if (i.finished.load() || !i.vsrc) return false;
+  GstBuffer* buf = nullptr;
+#ifdef OBSUNIX_MEDIA_HAVE_VA
+  buf = i.targets.buffer(i.vsrc);
+#endif
+  const bool direct = buf != nullptr;
+  if (!buf) {
+    if (!frame.storage) return false;
+    const auto bytes = frame.storage->bytes();
+    auto* holder = new std::shared_ptr<const FrameStorage>(frame.storage);
+    buf = gst_buffer_new_wrapped_full(
+        GST_MEMORY_FLAG_READONLY, const_cast<std::byte*>(bytes.data()), bytes.size(), 0,
+        bytes.size(), holder,
+        [](gpointer p) { delete static_cast<std::shared_ptr<const FrameStorage>*>(p); });
+  }
   GST_BUFFER_PTS(buf) = to_gst(pts);
   GST_BUFFER_DTS(buf) = GST_BUFFER_PTS(buf);
   GST_BUFFER_DURATION(buf) = GST_SECOND / i.config.fps;
   i.video_pushed.fetch_add(1, std::memory_order_relaxed);
-  gst_app_src_push_buffer(GST_APP_SRC(i.vsrc), buf);
+  return gst_app_src_push_buffer(GST_APP_SRC(i.vsrc), buf) == GST_FLOW_OK && direct;
 }
 
 void EncoderPipeline::push_audio(const AudioBlock& chunk, MediaTime pts) {

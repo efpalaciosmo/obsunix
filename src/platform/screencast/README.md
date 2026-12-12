@@ -14,7 +14,9 @@ auto screen = obsunix::screencast::make_desktop_screencast_adapter(&video_sink, 
 // pass *screen as CoreAdapters::screen
 ```
 
-An optional third argument, a shared atomic frame rate, caps what the compositor is asked for (30 when absent); it is read when a stream connects.
+With the optional shared atomic frame rate, the receiver negotiates up to 60 fps once and follows the live 30/60 setting before copying pixels. The PipeWire loop keeps only the latest pending buffer and delivers it on a timer even if the desktop stops changing. The source may deliver less than requested. Without this argument the receiver offers up to 30 fps.
+
+`packaging/flatpak/dev.sh build-flatpak/tests/screencast/obsunix-screencast-loopback --rates` checks 30 → 60 → 30 fps on one PipeWire connection with a synthetic 60 Hz DMA-BUF producer. It needs a running PipeWire session manager and GPU.
 
 `video_sink` receives `on_video_frame(SourceSlot::Screen, session, frame)` for opened sessions only. The adapter owns two threads (a GLib loop for D-Bus, a PipeWire loop per open stream) and a small release thread. `backend_support()` reports whether this build has the portal client and the PipeWire receiver. A build without either still returns a working adapter whose `open` fails with `Unavailable` and a message naming the missing part.
 

@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,6 +28,8 @@ enum class Action : std::uint8_t {
   None,
   // scenes
   SelectScene,   // arg: SceneId
+  UndoScene,
+  RedoScene,
   NewScene,
   DuplicateScene,
   RenameScene,
@@ -67,6 +70,7 @@ enum class Action : std::uint8_t {
   // recording
   EditLocation,  // text field
   ToggleRecording,
+  RecoverRecording,
   ChooseRecordingFolder,
   OpenFolder,
   // video settings
@@ -173,6 +177,8 @@ struct ScenesView {
   std::vector<SceneRow> rows;
   std::size_t anchor = 0;  // a row that must be on screen when the list is paged
   Button create;
+  Button undo;
+  Button redo;
   Button duplicate;
   Button rename;
   Button remove;
@@ -322,6 +328,7 @@ struct OutputView {
   Tone detail_tone = Tone::Neutral;
   std::string hint;  // why starting would be refused, shown before pressing
   std::optional<Button> choose_folder;
+  std::optional<Button> recover;
   Button open_folder;  // recording only; hidden unless offered
   bool show_open_folder = false;
 };
@@ -538,6 +545,7 @@ struct LayerEdit {
   LayerRect rect;
   bool visible = true;
   OverlayId overlay;  // set: an overlay, and `slot` is unused
+  std::uint64_t gesture = 0;
   // The same thing on the same canvas, wherever it is put.
   bool same_subject(const LayerEdit& o) const {
     return scene == o.scene && canvas == o.canvas && overlay == o.overlay &&
@@ -617,6 +625,11 @@ struct LocalUi {
   bool can_open_folder = false;
   bool can_choose_recording_folder = false;
   bool choosing_recording_folder = false;
+  bool can_recover = false;
+  bool recovering = false;
+  SessionId low_space_session;
+  std::filesystem::path recovered_path;
+  std::string recovery_error;
 };
 
 StudioView build_view(const Snapshot& snapshot, const LocalUi& ui);

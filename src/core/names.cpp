@@ -93,6 +93,8 @@ std::string_view command_name(const Command& command) noexcept {
     std::string_view operator()(const UpdateOverlay&) const { return "UpdateOverlay"; }
     std::string_view operator()(const SetOverlayBox&) const { return "SetOverlayBox"; }
     std::string_view operator()(const RemoveOverlay&) const { return "RemoveOverlay"; }
+    std::string_view operator()(const UndoSceneEdit&) const { return "UndoSceneEdit"; }
+    std::string_view operator()(const RedoSceneEdit&) const { return "RedoSceneEdit"; }
   };
   return std::visit(Namer{}, command);
 }

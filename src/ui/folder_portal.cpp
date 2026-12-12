@@ -13,6 +13,7 @@ constexpr char kDesktop[] = "org.freedesktop.portal.Desktop";
 constexpr char kDesktopPath[] = "/org/freedesktop/portal/desktop";
 constexpr char kRequest[] = "org.freedesktop.portal.Request";
 const char* failure(PortalPick pick) {
+  if (pick == PortalPick::Recording) return "Could not choose a recording through the desktop portal.";
   return pick == PortalPick::Image ? "Could not choose an image through the desktop portal."
                                    : "Could not choose a recording folder through the desktop portal.";
 }
@@ -39,9 +40,10 @@ FolderChoice decode_response(GVariant* reply, PortalPick pick) {
   if (!path || (host && g_ascii_strcasecmp(host.get(), "localhost") != 0)) return {{}, kFailure};
   std::filesystem::path chosen(path.get());
   std::error_code ec;
-  const bool usable = pick == PortalPick::Image ? std::filesystem::is_regular_file(chosen, ec)
-                                                : std::filesystem::is_directory(chosen, ec);
+  const bool usable = pick == PortalPick::RecordingFolder ? std::filesystem::is_directory(chosen, ec)
+                                                          : std::filesystem::is_regular_file(chosen, ec);
   if (!chosen.is_absolute() || !usable) {
+    if (pick == PortalPick::Recording) return {{}, "The desktop portal did not grant access to that recording."};
     return {{}, pick == PortalPick::Image
                     ? "The desktop portal did not grant access to that image."
                     : "The desktop portal did not grant access to a recording folder."};
@@ -89,24 +91,29 @@ FolderChoice choose(std::stop_token stop, const std::string& parent, PortalPick 
   GVariantBuilder options;
   g_variant_builder_init(&options, G_VARIANT_TYPE_VARDICT);
   g_variant_builder_add(&options, "{sv}", "handle_token", g_variant_new_string(token.c_str()));
-  if (pick == PortalPick::Image) {
+  if (pick != PortalPick::RecordingFolder) {
     GVariantBuilder kinds;
     g_variant_builder_init(&kinds, G_VARIANT_TYPE("a(us)"));
-    g_variant_builder_add(&kinds, "(us)", 1u, "image/png");
-    g_variant_builder_add(&kinds, "(us)", 1u, "image/jpeg");
+    if (pick == PortalPick::Image) {
+      g_variant_builder_add(&kinds, "(us)", 1u, "image/png");
+      g_variant_builder_add(&kinds, "(us)", 1u, "image/jpeg");
+    } else {
+      g_variant_builder_add(&kinds, "(us)", 0u, "*.mkv");
+    }
     GVariantBuilder filters;
     g_variant_builder_init(&filters, G_VARIANT_TYPE("a(sa(us))"));
-    g_variant_builder_add(&filters, "(sa(us))", "PNG or JPEG pictures", &kinds);
+    g_variant_builder_add(&filters, "(sa(us))",
+                          pick == PortalPick::Image ? "PNG or JPEG pictures" : "Matroska recordings", &kinds);
     g_variant_builder_add(&options, "{sv}", "filters", g_variant_builder_end(&filters));
   } else {
     g_variant_builder_add(&options, "{sv}", "directory", g_variant_new_boolean(TRUE));
   }
+  const char* title = pick == PortalPick::Image ? "Choose an image" :
+                      pick == PortalPick::Recording ? "Recover interrupted recording" : "Choose recording folder";
   const auto reply = std::unique_ptr<GVariant, decltype(&g_variant_unref)>(
       g_dbus_connection_call_sync(
           bus.get(), kDesktop, kDesktopPath, "org.freedesktop.portal.FileChooser", "OpenFile",
-          g_variant_new("(ssa{sv})", parent.c_str(),
-                        pick == PortalPick::Image ? "Choose an image" : "Choose recording folder",
-                        &options),
+          g_variant_new("(ssa{sv})", parent.c_str(), title, &options),
           G_VARIANT_TYPE("(o)"), G_DBUS_CALL_FLAGS_NONE, 5000, cancel.get(), nullptr),
       g_variant_unref);
   const char* actual_path = nullptr;
@@ -128,10 +135,12 @@ FolderChoice choose(std::stop_token stop, const std::string& parent, PortalPick 
 
 }  // namespace
 
-void FolderPortal::start(std::function<void()> wake, std::string parent_window, PortalPick pick) {
+void FolderPortal::start(std::function<void()> wake, std::string parent_window, PortalPick pick,
+                         std::function<FolderChoice(const std::filesystem::path&, std::stop_token)> process) {
   worker_ = std::jthread([this, wake = std::move(wake), parent = std::move(parent_window),
-                          pick](std::stop_token stop) {
+                          pick, process = std::move(process)](std::stop_token stop) {
     auto choice = choose(stop, parent, pick);
+    if (process && !choice.path.empty() && !stop.stop_requested()) choice = process(choice.path, stop);
     if (stop.stop_requested()) return;
     {
       std::lock_guard lock(mutex_);

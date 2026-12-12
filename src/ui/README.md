@@ -56,6 +56,9 @@ Hooks and feeds the host supplies (all optional):
 * **Browse…** uses the desktop FileChooser portal to choose a recording directory when GIO is available.
   The window supplies the controller with a chooser hook and forwards the returned document path on the
   studio thread. Canceling retains the existing location.
+* **Recover…** picks an interrupted MKV and calls `StudioConfig::recover` on the chooser worker.
+  The result goes to **Save to**. The recording card shows the recovered path or an error.
+  `hooks.low_space_session` identifies the active recording to warn about low space.
 * `StudioConfig::hooks.open_folder`: reveal a saved recording's folder. Unset hides the button. A sandboxed
   build should implement this with the OpenURI/OpenDirectory portal; the demo uses `xdg-open`.
 * `StudioConfig::mic_level`: microphone input level 0..1, polled while the mic is active and not muted.
@@ -101,8 +104,9 @@ Hooks and feeds the host supplies (all optional):
   secret is drawn only as bullets. `open_uri` is only ever given an `https` address.
 * **Unavailable window.** The loop never blocks on drawing (swap interval 0, `wl_surface.frame` pacing), so an
   occluded window keeps pumping the core and simply stops painting.
-* **Idle cost.** The loop wakes for preview frames only while a canvas has a picture and a visible, active
-  source.
+* **Idle cost.** A repeated picture with a new timestamp needs no upload or redraw. While waiting for
+  Wayland's frame callback the window leaves previews in the mailboxes, so the engine can suspend
+  composition of unwatched canvases that have no output.
 * **Scaling.** Layout is in logical pixels; the renderers apply the scale (fractional via
   `wp_fractional_scale_v1` + `wp_viewporter`, else the integer buffer scale). Minimum window is `kMinWindow`
   (940×660, so it fits half of a 1920-wide output) and is announced to the compositor. Well below it, the center
@@ -156,5 +160,10 @@ the controller; the signal handlers themselves have not been exercised in a runn
 **Not verified, needs a person at a running session:** pointer and keyboard input on the real window, the
 feel of dragging and resizing, cursor shapes, clipboard paste, key repeat, real fractional-scale outputs,
 window resizing and occlusion, and the visual result in the window itself. Real vertical video and real
-multi-destination streaming have not been run with this UI, nor has the CPU cost of uploading two previews
-been measured.
+multi-destination streaming have not been run with this UI.
+
+**Preview cost.** The GLES renderer uploads the engine's packed BGRA directly and swaps red and blue
+in the fragment shader. Padded rows and YUV still use `frame_to_rgba`. In GNOME SDK 51 on a Radeon
+RX 9060 XT, uploading and drawing two synthetic previews (1920×1080 and 1080×1920) into a 1280×800
+EGL pbuffer took 0.83 ms per pair, down from 4.12 ms (median of three 120-pair runs, wall time with
+`glFinish` at the run boundaries). This excludes composition, window chrome and presentation.

@@ -7,6 +7,7 @@
 #include <glib.h>
 #endif
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -53,8 +54,9 @@ class TextObserver final : public StateObserver {
 
 void print_usage(std::ostream& out) {
   out << "usage: obsunix [--backends | --devices | --mic-check | --encode-check | --self-check |\n"
-         "                --version | --help]\n"
+         "                --recover FILE | --version | --help]\n"
          "  (no option)     open the studio window\n"
+         "  --recover FILE  rebuild an interrupted MKV into a new file beside it\n"
          "  --backends      show which parts of the application are built and wired\n"
          "  --devices       list the cameras and microphones this process can reach\n"
          "  --mic-check     open the default microphone for one second and count what it\n"
@@ -117,9 +119,10 @@ int run_self_check(std::ostream& out, std::ostream& err) {
   return status;
 }
 
-#ifdef OBSUNIX_APP_HAVE_MEDIA
-CompositionOptions studio_options();
+using SpaceWarning = std::shared_ptr<std::atomic<SessionId>>;
+CompositionOptions studio_options(SpaceWarning warning = {});
 
+#ifdef OBSUNIX_APP_HAVE_MEDIA
 // Counts what the engine delivers to an output, the way a recording adapter
 // would receive it.
 class CountingSink final : public PacketSink {
@@ -305,7 +308,7 @@ int run_mic_check(std::ostream&, std::ostream& err) {
 }
 #endif
 
-CompositionOptions studio_options() {
+CompositionOptions studio_options([[maybe_unused]] SpaceWarning warning) {
   CompositionOptions options;
   if (const char* encoder = std::getenv("OBSUNIX_VIDEO_ENCODER")) {
     options.media_config.video_encoder = encoder;
@@ -315,9 +318,15 @@ CompositionOptions studio_options() {
     options.media_config.use_gpu = false;
   }
 #ifdef OBSUNIX_APP_HAVE_RECORDING
-  options.make_recording = [](PacketDistributor& distributor) -> std::unique_ptr<RecordingAdapter> {
+  options.make_recording = [warning](PacketDistributor& distributor) -> std::unique_ptr<RecordingAdapter> {
     std::string error;
-    auto adapter = recording::make_recording(distributor, {}, &error);
+    recording::RecordingOptions settings;
+    if (warning) {
+      settings.low_space = [warning](SessionId session, bool low) {
+        warning->store(low ? session : SessionId{});
+      };
+    }
+    auto adapter = recording::make_recording(distributor, std::move(settings), &error);
     if (adapter) return adapter;
     return std::make_unique<UnavailableRecording>(std::move(error));
   };
@@ -350,7 +359,8 @@ int run_studio_window(std::ostream& err) {
            "missing). Run `obsunix --backends` to see what is built.\n";
     return 1;
   }
-  auto options = studio_options();
+  auto warning = std::make_shared<std::atomic<SessionId>>();
+  auto options = studio_options(warning);
   options.scene_file = default_scene_file();  // only the window touches saved scenes
   options.settings_file = default_settings_file();
   options.keys = make_secret_key_store();
@@ -364,6 +374,10 @@ int run_studio_window(std::ostream& err) {
   });
 
   ui::StudioConfig config;
+#ifdef OBSUNIX_APP_HAVE_RECORDING
+  config.hooks.low_space_session = [warning] { return warning->load(); };
+  config.recover = recording::recover_file;
+#endif
   config.hooks.open_folder = open_folder;
   // The sandbox sees only the Videos folder and what the portal grants, so a
   // typed path could land in a temporary filesystem and be lost.
@@ -401,6 +415,24 @@ int run_studio_window(std::ostream& err) {
 }  // namespace
 
 int run(int argc, const char* const* argv, std::ostream& out, std::ostream& err) {
+  if (argc >= 2 && !std::strcmp(argv[1], "--recover")) {
+    if (argc != 3) {
+      err << "usage: obsunix --recover FILE\n";
+      return 2;
+    }
+#ifdef OBSUNIX_APP_HAVE_RECORDING
+    const std::filesystem::path input(argv[2]);
+    const auto saved = recording::recover_file(input, input.has_parent_path() ? input.parent_path() : ".");
+    if (saved) {
+      out << "Recovered to " << saved->string() << '\n';
+      return 0;
+    }
+    err << "Recovery failed: " << saved.error() << '\n';
+#else
+    err << "This build has no recording support.\n";
+#endif
+    return 1;
+  }
   enum class Mode { Studio, Backends, Devices, MicCheck, EncodeCheck, SelfCheck } mode = Mode::Studio;
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "--version")) {

@@ -66,6 +66,8 @@ struct CanvasStats {
   std::uint64_t compositions = 0;  // pictures that needed new pixel work
   std::uint64_t preview_frames_dropped = 0;  // replaced in the mailbox before the UI took them
   std::uint64_t video_packets = 0;
+  std::uint64_t video_bytes = 0;  // encoded payload, counted once per canvas
+  std::uint64_t direct_frames = 0;  // encoder input from a GPU surface
   std::uint64_t keyframes = 0;
   std::uint64_t encoder_starts = 0;  // video encoders created for this canvas
   bool encoder_running = false;
@@ -79,6 +81,7 @@ struct MediaStats {
   std::uint64_t preview_frames_dropped = 0;  // horizontal preview
   std::uint64_t video_packets = 0;        // both canvases
   std::uint64_t audio_packets = 0;
+  std::uint64_t audio_bytes = 0;  // shared AAC payload
   std::uint64_t keyframes = 0;            // both canvases
   bool encoder_running = false;           // any encoder, audio included
   std::array<CanvasStats, 2> canvases;    // indexed by canvas_index()

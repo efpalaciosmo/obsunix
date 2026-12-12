@@ -141,3 +141,42 @@ OBSUNIX_TEST(audio_reset_forgets_queued_input) {
   t.reset();
   CHECK(peak(t.pull({})) == 0.0f);
 }
+
+OBSUNIX_TEST(audio_tracks_fast_and_slow_capture_clocks_without_losing_sync) {
+  // Two minutes of 10 ms callbacks. Without correction the source drifts
+  // 120 ms in either direction, well beyond the buffer's headroom.
+  for (const int skew : {-1000, 1000}) {
+    AudioTimeline t(kRate, 480, 2160, 4800);
+    auto b = constant_block(480, 0.25f);
+    const auto period = MediaTime(10'000'000 - skew * 10);
+    MediaTime next{};
+    for (int i = 0; i < 12000; ++i) {
+      const auto now = std::chrono::milliseconds(i * 10);
+      while (next <= now) {
+        b.pts = next;
+        t.push(b);
+        next += period;
+      }
+      const auto out = t.pull(now);
+      CHECK(out.pts == now);
+      if (i >= 6) REQUIRE(out.interleaved().back() == 0.25f);
+    }
+    const auto stats = t.stats();
+    CHECK(stats.underruns == 0 && stats.overflow_frames == 0);
+    CHECK(std::abs(stats.correction_ppm - skew) < 15);
+    b.pts = std::chrono::seconds(1);  // source clock restarted
+    t.push(b);
+    CHECK(t.stats().correction_ppm == 0);
+  }
+}
+
+OBSUNIX_TEST(audio_does_not_chase_an_isolated_late_timestamp) {
+  AudioTimeline t(kRate, 480, 0, 4800);
+  auto b = constant_block(480, 0.5f);
+  for (int i = 0; i <= 200; ++i) {
+    b.pts = std::chrono::milliseconds(i * 10 + (i == 200 ? 5 : 0));
+    t.push(b);
+    t.pull({});
+  }
+  CHECK(std::abs(t.stats().correction_ppm) < 50);
+}

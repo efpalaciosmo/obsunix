@@ -29,6 +29,16 @@ namespace {
 namespace fs = std::filesystem;
 using Payload = std::shared_ptr<const std::vector<std::byte>>;
 
+constexpr std::uintmax_t kWarnBytes = 512ull << 20;
+constexpr std::uintmax_t kReserveBytes = 64ull << 20;  // queue, mux buffers and final index
+
+std::optional<std::uintmax_t> available_bytes(const fs::path& folder) {
+  std::error_code ec;
+  const auto space = fs::space(folder, ec);
+  if (ec || space.capacity == 0 || space.available == std::uintmax_t(-1)) return std::nullopt;
+  return space.available;
+}
+
 std::once_flag g_gst_once;
 bool g_gst_ok = false;
 std::string g_gst_error;
@@ -242,7 +252,21 @@ class Session final : public PacketSink {
   }
 
   // ---- the writer thread ----
+  bool space_critical() {
+    const auto bytes = options_.available_bytes ? options_.available_bytes(folder_) : available_bytes(folder_);
+    if (!bytes) return false;  // some portal mounts do not expose free space
+    if (options_.low_space) options_.low_space(id_, *bytes <= kWarnBytes);
+    return *bytes <= kReserveBytes;
+  }
+
   void run() {
+    if (space_critical()) {
+      detach_once();
+      report_failed({ErrorKind::OutputFailed, "Low disk space. Recording needs more than 64 MiB free."},
+                    std::nullopt);
+      finished_ = true;
+      return;
+    }
     auto claimed = claim_file(folder_, options_.file_prefix,
                               options_.clock ? options_.clock() : std::chrono::system_clock::now());
     if (!claimed) {
@@ -265,6 +289,7 @@ class Session final : public PacketSink {
     }
 
     const auto deadline = std::chrono::steady_clock::now() + options_.first_packet_timeout;
+    auto check_at = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     for (;;) {
       std::deque<Item> batch;
       bool timed_out = false;
@@ -272,13 +297,21 @@ class Session final : public PacketSink {
         std::unique_lock lock(mu_);
         const auto ready = [&] { return !queue_.empty() || stop_ || overflow_ || !error_.empty(); };
         if (built_) {
-          cv_.wait(lock, ready);
+          cv_.wait_until(lock, check_at, ready);
         } else if (!cv_.wait_until(lock, deadline, ready)) {
           timed_out = true;
         }
         batch.swap(queue_);
       }
       for (Item& item : batch) handle(item);
+
+      if (built_ && std::chrono::steady_clock::now() >= check_at) {
+        if (space_critical()) {
+          low_space_stop_ = true;
+          request_stop();  // drain the accepted packets, then write the index
+        }
+        check_at = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+      }
 
       std::lock_guard lock(mu_);
       if (!error_.empty()) break;
@@ -547,6 +580,8 @@ class Session final : public PacketSink {
       failure = Reason{ErrorKind::OutputFailed, "The recording file could not be finished in time"};
     } else if (size_of(path_) == 0) {
       failure = Reason{ErrorKind::OutputFailed, "The recording file is empty"};
+    } else if (low_space_stop_) {
+      failure = Reason{ErrorKind::OutputFailed, "Low disk space. Recording stopped early and was finalized."};
     }
 
     if (!failure) {
@@ -588,6 +623,7 @@ class Session final : public PacketSink {
   // Writer thread only.
   fs::path path_;
   bool built_ = false;
+  bool low_space_stop_ = false;
   bool video_started_ = false;
   std::optional<MediaTime> base_;
   Payload video_config_, audio_config_;
@@ -596,6 +632,78 @@ class Session final : public PacketSink {
   GstElement* video_src_ = nullptr;
   GstElement* audio_src_ = nullptr;
 };
+
+// Remux the complete packets before a truncated tail. Both branches must
+// actually deliver media: EOS and a nonempty Matroska header alone are not
+// evidence of a usable recording.
+std::string remux(const fs::path& input, const fs::path& output, std::stop_token stop) {
+  GError* error = nullptr;
+  GstElement* pipeline = gst_parse_launch(
+      "filesrc name=input ! matroskademux name=d "
+      "d.video_0 ! queue ! h264parse name=video ! m.video_0 "
+      "d.audio_0 ! queue ! aacparse name=audio ! m.audio_0 "
+      "matroskamux name=m writing-app=OBSUnix ! filesink name=output sync=false",
+      &error);
+  if (error || !pipeline) {
+    if (pipeline) gst_object_unref(pipeline);
+    g_clear_error(&error);
+    return "Recovery needs the GStreamer Matroska, H.264 and AAC plugins.";
+  }
+  auto element = [&](const char* name) { return gst_bin_get_by_name(GST_BIN(pipeline), name); };
+  auto* src = element("input");
+  auto* sink = element("output");
+  g_object_set(src, "location", input.c_str(), nullptr);
+  g_object_set(sink, "location", output.c_str(), nullptr);
+  gst_object_unref(src);
+  gst_object_unref(sink);
+
+  std::atomic<bool> keyframe{false}, audio{false};
+  auto watch = [&](const char* name, std::atomic<bool>& seen) {
+    auto* parser = element(name);
+    auto* pad = gst_element_get_static_pad(parser, "src");
+    gst_pad_add_probe(pad, GST_PAD_PROBE_TYPE_BUFFER,
+        [](GstPad*, GstPadProbeInfo* info, gpointer data) {
+          if (GST_BUFFER_FLAG_IS_SET(GST_PAD_PROBE_INFO_BUFFER(info), GST_BUFFER_FLAG_DELTA_UNIT))
+            return GST_PAD_PROBE_OK;
+          static_cast<std::atomic<bool>*>(data)->store(true);
+          return GST_PAD_PROBE_REMOVE;
+        }, &seen, nullptr);
+    gst_object_unref(pad);
+    gst_object_unref(parser);
+  };
+  watch("video", keyframe);
+  watch("audio", audio);
+  auto* bus = gst_element_get_bus(pipeline);
+  std::string failure = "No recoverable H.264 video and AAC audio were found.";
+  if (gst_element_set_state(pipeline, GST_STATE_PLAYING) != GST_STATE_CHANGE_FAILURE) {
+    auto progress = std::chrono::steady_clock::now();
+    std::uintmax_t written = 0;
+    while (!stop.stop_requested()) {
+      auto* msg = gst_bus_timed_pop_filtered(bus, 250 * GST_MSECOND,
+          static_cast<GstMessageType>(GST_MESSAGE_EOS | GST_MESSAGE_ERROR));
+      if (msg) {
+        if (GST_MESSAGE_TYPE(msg) == GST_MESSAGE_ERROR) {
+          gst_message_parse_error(msg, &error, nullptr);
+          if (error) failure = error->message;
+          g_clear_error(&error);
+        } else if (keyframe && audio) {
+          failure.clear();
+        }
+        gst_message_unref(msg);
+        break;
+      }
+      // A missing track can leave an unlinked mux pad waiting forever.
+      const auto size = size_of(output);
+      if (size != written) progress = std::chrono::steady_clock::now();
+      written = size;
+      if (std::chrono::steady_clock::now() - progress > std::chrono::seconds(10)) break;
+    }
+  }
+  gst_element_set_state(pipeline, GST_STATE_NULL);
+  gst_object_unref(bus);
+  gst_object_unref(pipeline);
+  return stop.stop_requested() ? "Recovery canceled." : failure;
+}
 
 // ---------------------------------------------------------------- adapter ----
 
@@ -654,6 +762,26 @@ class MatroskaRecording final : public RecordingAdapter {
 };
 
 }  // namespace
+
+std::expected<fs::path, std::string> recover_file(const fs::path& input, const fs::path& folder,
+                                                  std::stop_token stop) {
+  std::error_code ec;
+  if (!fs::is_regular_file(input, ec) || !size_of(input))
+    return std::unexpected("Choose a nonempty OBSUnix recording.");
+  if (const auto free = available_bytes(folder);
+      free && (*free <= kReserveBytes || size_of(input) > *free - kReserveBytes))
+    return std::unexpected("Not enough space for a recovered copy. Choose another save folder.");
+  std::string error;
+  if (!init_gstreamer(&error)) return std::unexpected(error);
+  auto path = claim_file(folder, "OBSUnix-Recovered", std::chrono::system_clock::now());
+  if (!path) return std::unexpected(path.error().message);
+  error = remux(input, *path, stop);
+  if (!error.empty() || !size_of(*path)) {
+    fs::remove(*path, ec);
+    return std::unexpected(error.empty() ? "The recovered file was empty." : error);
+  }
+  return *path;
+}
 
 std::string check_support() {
   std::string error;

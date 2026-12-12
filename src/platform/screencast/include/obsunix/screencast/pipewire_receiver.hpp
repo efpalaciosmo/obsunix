@@ -19,8 +19,8 @@ namespace obsunix::screencast {
 // is gone. `direct` is asked per frame on the receiver's thread.
 //
 // `clock` supplies the timestamp when a buffer carries none; it must outlive the
-// receivers. `max_fps` (30 when null) is the rate offered to the compositor,
-// read when a receiver connects.
+// receivers. With `max_fps` the receiver negotiates up to 60 fps and follows
+// the live delivery limit; without it the offer is capped at 30 fps.
 std::shared_ptr<StreamReceiverFactory> make_pipewire_receiver_factory(
     const Clock& clock, std::shared_ptr<const std::atomic<std::uint32_t>> max_fps = {},
     std::function<bool()> direct = {});

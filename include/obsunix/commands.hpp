@@ -37,6 +37,8 @@ struct DuplicateScene { SceneId scene; std::string name; };  // placed after, se
 struct RenameScene { SceneId scene; std::string name; };
 struct RemoveScene { SceneId scene; };  // the last scene cannot be removed
 struct SelectScene { SceneId scene; };
+struct UndoSceneEdit {};
+struct RedoSceneEdit {};
 
 // Move, resize, show, or hide one video source on one canvas of one scene.
 struct SetLayer {
@@ -45,6 +47,7 @@ struct SetLayer {
   SourceSlot slot = SourceSlot::Screen;
   LayerRect rect;
   bool visible = true;
+  std::uint64_t gesture = 0;  // consecutive updates of one drag share a nonzero id
 };
 
 // Puts the slot's layer on top of the other on that canvas, or below it.
@@ -129,6 +132,7 @@ struct SetOverlayBox {
   OverlayId overlay;
   LayerRect rect;
   bool visible = true;
+  std::uint64_t gesture = 0;  // as for SetLayer
 };
 struct RemoveOverlay {
   SceneId scene;
@@ -150,7 +154,7 @@ using Command = std::variant<ListSources, SelectSource, RemoveSource, SetLayout,
                              SetDestinationEnabled, StartBroadcast, StopBroadcast,
                              SetVideoSettings, RestoreStreamKey, SetSystemGain,
                              SetSystemMuted, AddOverlay, UpdateOverlay, SetOverlayBox,
-                             RemoveOverlay>;
+                             RemoveOverlay, UndoSceneEdit, RedoSceneEdit>;
 
 // Stable name of the command type, safe for logs (carries no arguments, so no
 // stream key).

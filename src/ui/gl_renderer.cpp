@@ -95,10 +95,12 @@ void main() {
 constexpr const char* kImageFragment = R"(
 precision mediump float;
 uniform sampler2D u_tex;
+uniform bool u_bgra;
 varying vec2 v_pos;
 varying vec2 v_uv;
 void main() {
-  gl_FragColor = vec4(texture2D(u_tex, v_uv).rgb, 1.0);
+  vec3 pixel = texture2D(u_tex, v_uv).rgb;
+  gl_FragColor = vec4(u_bgra ? pixel.bgr : pixel, 1.0);
 }
 )";
 
@@ -122,9 +124,11 @@ struct GlRenderer::Impl {
   Gl gl;
   const Font* font = nullptr;
   Program rect, text, image;
+  GLint image_bgra = -1;
   struct Picture {
     GLuint texture = 0;
     int w = 0, h = 0;
+    bool bgra = false;
   };
   GLuint atlas = 0;
   std::array<Picture, 2> pictures;  // horizontal, vertical
@@ -272,7 +276,24 @@ struct GlRenderer::Impl {
   }
 
   void upload_preview(Picture& picture, const VideoFrame* frame) {
-    if (!frame || !frame_to_rgba(*frame, scratch)) {
+    const void* pixels = nullptr;
+    picture.bgra = false;
+    if (frame && frame->width && frame->height) {
+      // The engine publishes tightly packed BGRA. Upload those bytes as-is
+      // and swap red and blue when sampling the (usually smaller) preview.
+      const std::size_t row = std::size_t{frame->width} * 4;
+      if ((frame->format == PixelFormat::Bgra8 || frame->format == PixelFormat::Rgba8) &&
+          frame->planes[0].stride == row) {
+        const auto plane = frame->plane_bytes(0);
+        if (plane.size() >= row * frame->height) {
+          pixels = plane.data();
+          picture.bgra = frame->format == PixelFormat::Bgra8;
+        }
+      } else if (frame_to_rgba(*frame, scratch)) {
+        pixels = scratch.data();
+      }
+    }
+    if (!pixels) {
       picture.w = picture.h = 0;
       return;
     }
@@ -280,11 +301,11 @@ struct GlRenderer::Impl {
     gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     const int w = static_cast<int>(frame->width), h = static_cast<int>(frame->height);
     if (w != picture.w || h != picture.h) {
-      gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, scratch.data());
+      gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
       picture.w = w;
       picture.h = h;
     } else {
-      gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, scratch.data());
+      gl.TexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
     }
   }
 
@@ -295,6 +316,7 @@ struct GlRenderer::Impl {
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D, picture.texture);
     gl.Uniform1i(image.tex, 0);
+    gl.Uniform1i(image_bgra, picture.bgra);
     quad(image, dst.x, dst.y, dst.right(), dst.bottom(), 0, 0, 1, 1);
   }
 };
@@ -325,6 +347,7 @@ std::unique_ptr<GlRenderer> GlRenderer::create(const Font& font, GlLoader loader
       !i.build(i.image, kImageFragment, error)) {
     return nullptr;
   }
+  i.image_bgra = i.gl.GetUniformLocation(i.image.id, "u_bgra");
   i.atlas = i.make_texture(GL_ALPHA, kAtlas, kAtlas, nullptr);
   i.reset_atlas();
   for (auto& picture : i.pictures) picture.texture = i.make_texture(GL_RGBA, 1, 1, nullptr);

@@ -54,6 +54,8 @@ struct SceneState {
   MicSettings system_audio;            // likewise
   std::vector<Scene> scenes;           // in user order; never empty in a core
   SceneId active;                      // the scene being composed
+  bool can_undo = false;
+  bool can_redo = false;
 
   const Scene* find(SceneId id) const noexcept {
     for (const auto& scene : scenes) {

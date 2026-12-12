@@ -441,7 +441,13 @@ class Capture final : public DeviceStream {
       if (spa_format_audio_raw_parse(param, &info) < 0 || info.format != SPA_AUDIO_FORMAT_F32 ||
           info.channels != kAudioChannels) {
         self->end({ErrorKind::Unavailable, "The audio system chose an unsupported format"});
+        return;
       }
+      const auto* header = static_cast<const spa_pod*>(spa_pod_builder_add_object(
+          &b, SPA_TYPE_OBJECT_ParamMeta, SPA_PARAM_Meta,
+          SPA_PARAM_META_type, SPA_POD_Id(SPA_META_Header),
+          SPA_PARAM_META_size, SPA_POD_Int(sizeof(spa_meta_header))));
+      pw_stream_update_params(self->stream_, &header, 1);
       return;
     }
 
@@ -525,10 +531,15 @@ class Capture final : public DeviceStream {
     block.sample_rate = kAudioRate;
     block.layout = ChannelLayout::Stereo;
     block.frame_count = static_cast<std::uint32_t>(frames);
-    // The block ends about now: its start is one duration earlier.
+    // Prefer the capture timestamp to callback timing for clock recovery.
+    // Without a header the block ends about now.
     block.pts = clock_.now() - std::chrono::nanoseconds(
                                    std::int64_t{1'000'000'000} * static_cast<std::int64_t>(frames) /
                                    kAudioRate);
+    if (const auto* hdr = static_cast<const spa_meta_header*>(
+            spa_buffer_find_meta_data(buffer, SPA_META_Header, sizeof(spa_meta_header)))) {
+      if (hdr->pts > 0) block.pts = MediaTime(hdr->pts);
+    }
     block.samples = std::move(samples);
     if (auto l = listener_.lock()) l->audio(block);
   }

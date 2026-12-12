@@ -16,6 +16,8 @@
 
 namespace obsunix::media {
 
+class OutputPool;
+
 struct Size {
   std::uint32_t width = 0;
   std::uint32_t height = 0;
@@ -98,6 +100,7 @@ class Compositor {
 
  private:
   Size canvas_;
+  std::shared_ptr<OutputPool> pool_;
 };
 
 }  // namespace obsunix::media

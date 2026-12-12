@@ -3,7 +3,7 @@
 // publishes linear DMA-BUFs; the real receiver takes them; the GPU compositor
 // reads them where they are.
 //
-//   packaging/flatpak/dev.sh build-flatpak/tests/screencast/obsunix-screencast-loopback [--copy]
+//   packaging/flatpak/dev.sh build-flatpak/tests/screencast/obsunix-screencast-loopback [--copy|--rates]
 //
 // With --copy the receiver copies each frame into memory, the path used without
 // a GPU. Exit status 0: frames arrived, were left in their DMA-BUFs (or copied),
@@ -244,11 +244,28 @@ int main(int argc, char** argv) {
   }
 
   SteadyClock clock;
-  auto rate = std::make_shared<const std::atomic<std::uint32_t>>(60);
+  auto rate = std::make_shared<std::atomic<std::uint32_t>>(60);
   auto factory = screencast::make_pipewire_receiver_factory(clock, rate, [copy] { return !copy; });
   auto listener = std::make_shared<Listener>();
   auto receiver = factory->create();
   receiver->connect(screencast::UniqueFd(connect_to_pipewire()), node, listener);
+
+  if (argc > 1 && std::string(argv[1]) == "--rates") {
+    // The producer sends 60 Hz throughout, on the same PipeWire connection.
+    std::this_thread::sleep_for(500ms);
+    bool ok = true;
+    for (auto fps : {30u, 60u, 30u}) {
+      rate->store(fps);
+      const auto before = listener->frames.load();
+      std::this_thread::sleep_for(2s);
+      const auto count = listener->frames.load() - before;
+      std::printf("requested %u fps, received %u frames in 2 s\n", fps, count);
+      ok &= count >= fps * 18 / 10 && count <= fps * 2 + 2;
+    }
+    receiver.reset();
+    std::fflush(stdout);
+    std::_Exit(ok ? 0 : 1);
+  }
 
   const auto plan = media::plan_canvas(
       {1920, 1080}, preset_canvas(Layout::ScreenOnly, CanvasId::Horizontal),

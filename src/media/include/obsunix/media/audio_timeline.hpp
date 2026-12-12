@@ -17,6 +17,7 @@ struct AudioStats {
   std::uint64_t underruns = 0;          // input ran dry after it had started
   std::uint64_t overflow_frames = 0;    // oldest frames discarded to bound latency
   std::uint64_t frames_received = 0;
+  double correction_ppm = 0;  // positive: consume input faster
 };
 
 // Turns the irregular mic blocks into the continuous, fixed-size stereo chunks
@@ -68,6 +69,14 @@ class AudioTimeline {
   double src_pos_ = 0.0;
   float prev_[2] = {0.0f, 0.0f};
   bool have_prev_ = false;
+
+  // Compare the duration emitted by the resampler to capture time, independently
+  // for each source. The absolute epoch (and fixed capture latency) cancels out.
+  void track_clock(MediaTime pts);
+  MediaTime last_pts_{};
+  std::uint64_t measured_frames_ = 0;
+  double phase_seconds_ = 0;
+  double filtered_phase_ = 0;
 };
 
 }  // namespace obsunix::media

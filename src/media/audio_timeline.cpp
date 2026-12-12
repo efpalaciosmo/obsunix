@@ -24,6 +24,30 @@ void AudioTimeline::reset() {
   src_rate_ = 0;
   src_pos_ = 0.0;
   have_prev_ = false;
+  measured_frames_ = 0;
+  phase_seconds_ = filtered_phase_ = stats_.correction_ppm = 0;
+}
+
+void AudioTimeline::track_clock(MediaTime pts) {
+  // Integrate clock error rather than applying each callback's scheduling
+  // jitter to the pitch. A discontinuity is a new epoch, not clock drift.
+  const double elapsed = pts > last_pts_ ? std::chrono::duration<double>(pts - last_pts_).count() : 0;
+  last_pts_ = pts;
+  phase_seconds_ -= elapsed;
+  if (measured_frames_ == 0 || elapsed == 0 || std::abs(phase_seconds_) > 0.1) {
+    measured_frames_ = 0;
+    phase_seconds_ = filtered_phase_ = stats_.correction_ppm = 0;
+    return;
+  }
+  // Smooth over roughly half a second so one late callback at the end of
+  // a measurement interval cannot steer the next two seconds of sound.
+  filtered_phase_ += std::min(1.0, elapsed / 0.5) * (phase_seconds_ - filtered_phase_);
+  if (measured_frames_ >= 2ull * rate_) {
+    // Slew the accumulated error away over four seconds, at most 0.2%.
+    stats_.correction_ppm = std::abs(filtered_phase_) < 1.0 / rate_
+                                ? 0.0 : std::clamp(filtered_phase_ * 250'000, -2000.0, 2000.0);
+    measured_frames_ = 0;
+  }
 }
 
 void AudioTimeline::push(const AudioBlock& block) {
@@ -34,14 +58,16 @@ void AudioTimeline::push(const AudioBlock& block) {
     return;  // malformed block: treated like missing input
   }
 
-  // Convert to stereo at rate_ outside the lock, except for resampler state.
   std::lock_guard lock(mutex_);
   stats_.frames_received += block.frame_count;
   if (src_rate_ != block.sample_rate) {
     src_rate_ = block.sample_rate;
     src_pos_ = 0.0;
     have_prev_ = false;
+    measured_frames_ = 0;
   }
+  track_clock(block.pts);
+  const auto before = fifo_.size();
 
   auto frame_at = [&](std::size_t i, float out[2]) {
     if (channels == 1) {
@@ -52,17 +78,21 @@ void AudioTimeline::push(const AudioBlock& block) {
     }
   };
 
-  if (src_rate_ == rate_) {
+  if (src_rate_ == rate_ && stats_.correction_ppm == 0 && (!have_prev_ || src_pos_ == 1.0)) {
     for (std::size_t i = 0; i < block.frame_count; ++i) {
       float f[2];
       frame_at(i, f);
       fifo_.push_back(f[0]);
       fifo_.push_back(f[1]);
     }
+    // If drift starts, interpolation continues at the first new sample.
+    frame_at(block.frame_count - 1, prev_);
+    src_pos_ = 1.0;
+    have_prev_ = true;
   } else {
     // Streaming linear resampler. Position 0 is the carried-over previous
     // sample; position n is the n-th input sample of this block.
-    const double step = static_cast<double>(src_rate_) / rate_;
+    const double step = static_cast<double>(src_rate_) / rate_ * (1.0 + stats_.correction_ppm * 1e-6);
     const std::size_t n = block.frame_count;
     float cur[2] = {0, 0};
     auto sample = [&](std::size_t k, float out[2]) {  // k in [0, n]; 0 = previous
@@ -92,6 +122,9 @@ void AudioTimeline::push(const AudioBlock& block) {
     src_pos_ -= static_cast<double>(n);
     frame_at(n - 1, prev_);
   }
+  const auto emitted = (fifo_.size() - before) / 2;
+  measured_frames_ += emitted;
+  phase_seconds_ += static_cast<double>(emitted) / rate_;
 
   // Bound the latency: discard the oldest audio beyond the limit.
   const std::size_t max_samples = std::size_t{max_buffer_frames_} * 2;
@@ -100,6 +133,7 @@ void AudioTimeline::push(const AudioBlock& block) {
     const std::size_t drop = fifo_.size() - keep;
     fifo_.erase(fifo_.begin(), fifo_.begin() + static_cast<std::ptrdiff_t>(drop));
     stats_.overflow_frames += drop / 2;
+    measured_frames_ = 0;
   }
 }
 
@@ -124,6 +158,7 @@ AudioBlock AudioTimeline::pull(MediaTime pts) {
         real = !fifo_.empty();
         fifo_.clear();
         primed_ = false;
+        measured_frames_ = 0;
         ++stats_.underruns;
       }
     }

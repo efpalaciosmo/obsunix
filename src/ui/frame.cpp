@@ -274,6 +274,8 @@ class Builder {
     const float x = r.x + kPad - 2;
     const float w = r.w - 2 * (kPad - 2);
     const auto& s = v_.scenes;
+    button(control(Action::UndoScene), {x + w - 118, r.y + 4, 56, 24}, s.undo);
+    button(control(Action::RedoScene), {x + w - 56, r.y + 4, 56, 24}, s.redo);
 
     const float button_h = 28;
     const float buttons_y = r.bottom() - 10 - 2 * button_h - 6;
@@ -798,8 +800,9 @@ class Builder {
       button(control(Action::ChooseRecordingFolder), {x + w - 92, y + 18, 92, 32}, *o.choose_folder);
     }
     y += 58;
-    button(control(Action::ToggleRecording), {x, y, w, 36}, o.action,
+    button(control(Action::ToggleRecording), {x, y, w - (o.recover ? 104 : 0), 36}, o.action,
            o.action.active || o.action.label.rfind("Stop", 0) == 0 ? Style::Danger : Style::Primary);
+    if (o.recover) button(control(Action::RecoverRecording), {x + w - 96, y, 96, 36}, *o.recover);
     y += 42;
     if (!o.detail.empty()) {
       paragraph(o.detail, {x, y, w, lines}, tone_color(o.detail_tone), kSmall, 4);

@@ -13,7 +13,8 @@ std::unique_ptr<GpuCompositor> GpuCompositor::create(std::string* why) {
   return nullptr;
 }
 std::optional<VideoFrame> GpuCompositor::compose(Size, const std::vector<Placement>&,
-                                                 const VideoFrame*, const VideoFrame*, MediaTime) {
+                                                 const VideoFrame*, const VideoFrame*, MediaTime,
+                                                 EncoderTarget*, bool) {
   return std::nullopt;
 }
 const std::string& GpuCompositor::renderer() const noexcept { return impl_->renderer; }
@@ -34,6 +35,8 @@ bool GpuCompositor::imports_dmabuf() const noexcept { return false; }
 #include <map>
 #include <mutex>
 
+#include "output_pool.hpp"
+
 namespace obsunix::media {
 
 namespace {
@@ -45,7 +48,7 @@ namespace {
   X(BindTexture) X(ActiveTexture) X(TexImage2D) X(TexSubImage2D) X(TexParameteri) X(PixelStorei)  \
   X(GenFramebuffers) X(DeleteFramebuffers) X(BindFramebuffer) X(FramebufferTexture2D)             \
   X(CheckFramebufferStatus) X(Viewport) X(Scissor) X(Enable) X(Disable) X(BlendFunc)              \
-  X(ClearColor) X(Clear) X(ReadPixels) X(GetError) X(GetString) X(GetIntegerv)
+  X(ClearColor) X(Clear) X(ReadPixels) X(GetError) X(GetString) X(GetIntegerv) X(Finish)
 
 struct Gl {
 #define X(name) decltype(&gl##name) name = nullptr;
@@ -158,8 +161,12 @@ constexpr const char* kOverlay = R"(#version 300 es
 precision highp float;
 uniform sampler2D u_p0;
 uniform ivec2 u_origin;
+uniform bool u_to_va;
 out vec4 color;
-void main() { color = texelFetch(u_p0, ivec2(gl_FragCoord.xy) - u_origin, 0); }
+void main() {
+  vec4 pixel = texelFetch(u_p0, ivec2(gl_FragCoord.xy) - u_origin, 0);
+  color = u_to_va ? pixel.bgra : pixel;
+}
 )";
 
 constexpr std::uint32_t fourcc(char a, char b, char c, char d) {
@@ -214,49 +221,6 @@ EGLDisplay headless_display() {
   return display;
 }
 
-// Memory for composed frames, reused once every reader has let go: a new 8 MB
-// block per frame would be faulted in page by page.
-class OutputPool : public std::enable_shared_from_this<OutputPool> {
- public:
-  class Storage final : public FrameStorage {
-   public:
-    Storage(std::unique_ptr<std::byte[]> bytes, std::size_t size, std::weak_ptr<OutputPool> pool)
-        : bytes_(std::move(bytes)), size_(size), pool_(std::move(pool)) {}
-    ~Storage() override {
-      if (auto pool = pool_.lock()) pool->give(std::move(bytes_), size_);
-    }
-    std::span<const std::byte> bytes() const noexcept override { return {bytes_.get(), size_}; }
-    std::byte* writable() noexcept { return bytes_.get(); }
-
-   private:
-    std::unique_ptr<std::byte[]> bytes_;
-    std::size_t size_;
-    std::weak_ptr<OutputPool> pool_;
-  };
-
-  std::shared_ptr<Storage> take(std::size_t size) {
-    std::unique_ptr<std::byte[]> bytes;
-    {
-      std::lock_guard lock(mutex_);
-      if (auto found = spare_.find(size); found != spare_.end()) {
-        bytes = std::move(found->second);
-        spare_.erase(found);
-      }
-    }
-    if (!bytes) bytes = std::make_unique_for_overwrite<std::byte[]>(size);
-    return std::make_shared<Storage>(std::move(bytes), size, weak_from_this());
-  }
-
- private:
-  void give(std::unique_ptr<std::byte[]> bytes, std::size_t size) {
-    std::lock_guard lock(mutex_);
-    if (spare_.size() < 8) spare_.emplace(size, std::move(bytes));
-  }
-
-  std::mutex mutex_;
-  std::multimap<std::size_t, std::unique_ptr<std::byte[]>> spare_;
-};
-
 struct Texture {
   GLuint id = 0;
   int width = 0, height = 0;
@@ -290,6 +254,7 @@ struct GpuCompositor::Impl {
 
   GLuint source_program = 0, overlay_program = 0;
   GLint u_layout = -1, u_src = -1, u_origin = -1, u_size = -1, u_overlay_origin = -1;
+  GLint u_to_va = -1;
   GLuint framebuffer = 0;
   std::map<std::uint64_t, Texture> targets;  // by canvas size
   std::array<Source, 2> sources;             // screen, camera
@@ -404,18 +369,10 @@ struct GpuCompositor::Impl {
     s.storage.reset();
   }
 
-  // Reads a DMA-BUF frame where it is. False: copy it through memory instead.
-  bool import(Source& s, const VideoFrame& f) {
-    if (!dmabuf) return false;
-    const auto buffer = f.storage->dmabuf();
-    if (!buffer) return false;
-    std::uint32_t format = 0;
-    if (f.format == PixelFormat::Bgra8) format = fourcc('X', 'R', '2', '4');
-    else if (f.format == PixelFormat::Rgba8) format = fourcc('X', 'B', '2', '4');
-    else return false;
+  bool bind_image(Source& s, Size size, const DmaBuf* buffer, std::uint32_t format) {
     const EGLint attributes[] = {
-        EGL_WIDTH, static_cast<EGLint>(f.width),
-        EGL_HEIGHT, static_cast<EGLint>(f.height),
+        EGL_WIDTH, static_cast<EGLint>(size.width),
+        EGL_HEIGHT, static_cast<EGLint>(size.height),
         EGL_LINUX_DRM_FOURCC_EXT, static_cast<EGLint>(format),
         EGL_DMA_BUF_PLANE0_FD_EXT, buffer->fd,
         EGL_DMA_BUF_PLANE0_OFFSET_EXT, static_cast<EGLint>(buffer->offset),
@@ -440,6 +397,42 @@ struct GpuCompositor::Impl {
     s.imported = texture;
     s.layout = 1;  // the driver hands the texels out as R, G, B
     return true;
+  }
+
+  bool import(Source& s, const VideoFrame& f) {
+    if (!dmabuf) return false;
+    const auto buffer = f.storage->dmabuf();
+    if (!buffer) return false;
+    std::uint32_t format = 0;
+    if (f.format == PixelFormat::Bgra8) format = fourcc('X', 'R', '2', '4');
+    else if (f.format == PixelFormat::Rgba8) format = fourcc('X', 'B', '2', '4');
+    else return false;
+    return bind_image(s, {f.width, f.height}, &*buffer, format);
+  }
+
+  // The composition texture stores BGRA in GL's RGBA order. Write native
+  // ARGB8888 on the encoder's own surface, without mapping it on the CPU.
+  bool write_surface(Size size, const DmaBuf& buffer) {
+    Source output;
+    if (!dmabuf || !bind_image(output, size, &buffer, fourcc('A', 'R', '2', '4'))) return false;
+    const auto texture = targets.at(std::uint64_t{size.width} << 32 | size.height).id;
+    gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, output.imported, 0);
+    bool ok = gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (ok) {
+      gl.Viewport(0, 0, size.width, size.height);
+      gl.UseProgram(overlay_program);
+      gl.Uniform2i(u_overlay_origin, 0, 0);
+      gl.Uniform1i(u_to_va, 1);
+      gl.ActiveTexture(GL_TEXTURE0);
+      gl.BindTexture(GL_TEXTURE_2D, texture);
+      gl.DrawArrays(GL_TRIANGLES, 0, 3);
+      gl.Uniform1i(u_to_va, 0);
+      gl.Finish();  // VA and the capture buffer owner may immediately reuse the pixels
+      ok = gl.GetError() == GL_NO_ERROR;
+    }
+    gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    drop_image(output);
+    return ok;
   }
 
   // Brings the textures of a source up to date with `f`.
@@ -592,6 +585,7 @@ std::unique_ptr<GpuCompositor> GpuCompositor::create(std::string* why) {
   m.u_origin = uniform(m.source_program, "u_origin");
   m.u_size = uniform(m.source_program, "u_size");
   m.u_overlay_origin = uniform(m.overlay_program, "u_origin");
+  m.u_to_va = uniform(m.overlay_program, "u_to_va");
   m.gl.UseProgram(m.source_program);
   m.gl.Uniform1i(uniform(m.source_program, "u_p0"), 0);
   m.gl.Uniform1i(uniform(m.source_program, "u_p1"), 1);
@@ -610,7 +604,7 @@ std::unique_ptr<GpuCompositor> GpuCompositor::create(std::string* why) {
 
 std::optional<VideoFrame> GpuCompositor::compose(Size canvas, const std::vector<Placement>& plan,
                                                  const VideoFrame* screen, const VideoFrame* camera,
-                                                 MediaTime pts) {
+                                                 MediaTime pts, EncoderTarget* target, bool readback) {
   Impl& m = *impl_;
   const Impl::Current current(m);
   if (!current.ok || canvas.width == 0 || canvas.height == 0 ||
@@ -641,11 +635,16 @@ std::optional<VideoFrame> GpuCompositor::compose(Size canvas, const std::vector<
     m.draw_source(source, *f, p.destination);
   }
 
+  m.trim_pictures();
+  if (m.gl.GetError() != GL_NO_ERROR) return std::nullopt;
+  if (target) {
+    target->written = m.write_surface(canvas, target->buffer);
+    if (target->written && !readback) return VideoFrame{};
+  }
   const std::size_t stride = std::size_t{canvas.width} * 4;
   auto storage = m.pool->take(stride * canvas.height);
   m.gl.PixelStorei(GL_PACK_ALIGNMENT, 4);
   m.gl.ReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, storage->writable());
-  m.trim_pictures();
   if (m.gl.GetError() != GL_NO_ERROR) return std::nullopt;
 
   VideoFrame out;

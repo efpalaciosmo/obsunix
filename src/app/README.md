@@ -25,6 +25,7 @@ Composition root and entry point. Contract revision used: `obsunix-contract/5`.
 obsunix              # studio window on the real desktop backends
 obsunix --backends   # what is built and wired in this binary, and the encoders found
 obsunix --self-check # core against stand-ins, never touches the desktop
+obsunix --recover FILE # recover an interrupted MKV beside the original
 ```
 
 ## Composition
@@ -68,7 +69,7 @@ Run `packaging/flatpak/build.sh` and `tests/packaging/check.sh` for the installe
 2. Prepare the scenes "Empezamos pronto" and "En directo". Move, resize, reorder and hide layers with the pointer and the keyboard, on both canvases. Close and reopen: the scenes and their composition are still there.
 3. Check that recordings default to the Videos folder, then select another one through the file portal. Record, switch scenes, mute the mic, and stop. Open the saved file and check picture, audio, mute, and the moment of each switch. Make a second recording to the same folder and verify that both files remain.
 4. With controlled RTMP(S) test endpoints, publish to two horizontal destinations and one vertical while recording. Cut one: the others and the recording continue and the cut one reconnects. Turn a destination off and on during the broadcast.
-5. Watch CPU use with both canvases and the window idle, then with the broadcast running. Repeat at 1080p 60 fps, sharing the screen after choosing it, and check that the recording moves smoothly.
+5. Watch CPU use with both canvases and the window idle, then with the broadcast running. Stop outputs, switch an existing share from 30 to 60 fps and record again. Check motion at 1080p60 and confirm no new picker appears.
 6. Add a destination with a synthetic key, close and reopen: the destination, its key and the video settings are still there. Remove it.
 
 7. Mute the microphone and select **Start broadcast**: the check names it, **Cancel** stays off air. Close and reopen: the microphone is still muted.

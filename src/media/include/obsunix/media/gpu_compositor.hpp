@@ -15,6 +15,13 @@
 
 namespace obsunix::media {
 
+// A borrowed, writable DRM ARGB8888 encoder surface. On success `written`
+// is set and a caller that doesn't need a preview can skip the CPU picture.
+struct EncoderTarget {
+  DmaBuf buffer;
+  bool written = false;
+};
+
 class GpuCompositor {
  public:
   // Null, with the reason in `why`, when there is no usable GPU: no EGL or
@@ -29,7 +36,8 @@ class GpuCompositor {
   // could not draw it; compose it in software then. One thread at a time.
   std::optional<VideoFrame> compose(Size canvas, const std::vector<Placement>& plan,
                                     const VideoFrame* screen, const VideoFrame* camera,
-                                    MediaTime pts);
+                                    MediaTime pts, EncoderTarget* target = nullptr,
+                                    bool readback = true);
 
   // The driver's name for the GPU.
   const std::string& renderer() const noexcept;

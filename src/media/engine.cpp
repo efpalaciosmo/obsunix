@@ -73,6 +73,7 @@ struct Canvas {
   std::vector<Placement> plan;
   std::shared_ptr<const FrameStorage> screen, camera;
   VideoFrame result;
+  bool preview_stale = false;
 
   // Whether the UI takes the preview, learned from the mailbox's drop counter.
   std::uint32_t unclaimed_ticks = 0;
@@ -82,6 +83,7 @@ struct Canvas {
   std::atomic<bool> keyframe_wanted{false};
 
   std::atomic<std::uint64_t> compositions{0}, video_packets{0}, keyframes{0}, encoder_starts{0};
+  std::atomic<std::uint64_t> video_bytes{0}, direct_frames{0};
   std::atomic<bool> encoder_running{false};
 };
 
@@ -175,6 +177,7 @@ struct MediaEngine::Impl {
   bool unavailable_reported = false;
 
   std::atomic<std::uint64_t> frames_composed{0}, frames_skipped{0}, audio_packets{0};
+  std::atomic<std::uint64_t> audio_bytes{0};
   std::atomic<bool> audio_running{false};
 
   std::thread thread;
@@ -258,6 +261,7 @@ struct MediaEngine::Impl {
     cbs.config = [this](EncodedPacket p) { router->publish_config(p); };
     cbs.packet = [this](EncodedPacket p) {
       audio_packets.fetch_add(1, std::memory_order_relaxed);
+      if (p.data) audio_bytes.fetch_add(p.data->size(), std::memory_order_relaxed);
       router->publish(p);
     };
     cbs.fault = [this](Reason r) {
@@ -295,6 +299,7 @@ struct MediaEngine::Impl {
     cbs.packet = [this, &c](EncodedPacket p) {
       c.video.produced.store(true, std::memory_order_relaxed);
       c.video_packets.fetch_add(1, std::memory_order_relaxed);
+      if (p.data) c.video_bytes.fetch_add(p.data->size(), std::memory_order_relaxed);
       if (p.keyframe) c.keyframes.fetch_add(1, std::memory_order_relaxed);
       router->publish(p, c.id);
     };
@@ -315,6 +320,7 @@ struct MediaEngine::Impl {
     };
     c.keyframe_wanted.store(false);  // the first frame is a keyframe
     if (launch(c.video, ec, std::move(cbs), c.id)) {
+      if (c.preview_stale || (gpu && encoders->hardware)) c.composed = false;
       c.encoder_starts.fetch_add(1, std::memory_order_relaxed);
       c.encoder_running.store(true);
     }
@@ -359,15 +365,16 @@ struct MediaEngine::Impl {
   }
 
   VideoFrame draw(Canvas& c, const std::vector<Placement>& plan, const VideoFrame* screen,
-                  const VideoFrame* camera) {
-    // A black canvas is not worth a trip to the GPU.
-    if (gpu && !plan.empty()) {
-      auto made = gpu->compose(c.compositor.canvas(), plan, screen, camera, MediaTime{});
+                  const VideoFrame* camera, bool readback) {
+    auto* target = c.video.pipeline ? c.video.pipeline->prepare_target() : nullptr;
+    if (gpu && (target || !plan.empty())) {
+      auto made = gpu->compose(c.compositor.canvas(), plan, screen, camera, MediaTime{}, target, readback);
       gpu_imports.store(gpu->imports_dmabuf());
       if (made) {
         gpu_failures = 0;
         return std::move(*made);
       }
+      if (target) target->written = false;
       // A driver that keeps failing (a reset, say) is left alone.
       if (++gpu_failures >= 5) {
         gpu.reset();
@@ -391,7 +398,7 @@ struct MediaEngine::Impl {
   // watched costs no pixel work: its preview keeps repeating the last picture,
   // which is redone only when the layers themselves change (so a removed source
   // does not linger).
-  void compose(Canvas& c, const Inputs& in) {
+  void compose(Canvas& c, const Inputs& in, bool shown) {
     const bool watched = c.preview && c.unclaimed_ticks < cfg.fps * kUnwatchedAfterSeconds;
     const bool live = c.video.pipeline || watched;
     if (!live && !c.preview) {
@@ -413,9 +420,13 @@ struct MediaEngine::Impl {
       if (p.slot == SourceSlot::Screen) screen = in.screen->storage;
       else camera = in.camera->storage;
     }
-    if (!c.composed || c.plan != plan || (live && (c.screen != screen || c.camera != camera))) {
-      c.result = draw(c, plan, in.screen ? &*in.screen : nullptr,
-                      in.camera ? &*in.camera : nullptr);
+    const bool readback = c.preview && ((shown && watched) || !c.result.storage || c.plan != plan);
+    if (!c.composed || c.plan != plan || (readback && c.preview_stale) ||
+        (live && (c.screen != screen || c.camera != camera))) {
+      auto picture = draw(c, plan, in.screen ? &*in.screen : nullptr,
+                          in.camera ? &*in.camera : nullptr, readback);
+      c.preview_stale = !picture.storage;
+      if (picture.storage) c.result = std::move(picture);
       c.plan = plan;
       c.screen = std::move(screen);
       c.camera = std::move(camera);
@@ -428,25 +439,27 @@ struct MediaEngine::Impl {
     }
   }
 
-  // Previews are for the eye: above 30 fps only every other frame is shown, so
-  // a 60 fps setting costs nothing extra until something is encoded.
-  bool preview_due(std::int64_t frame) const { return cfg.fps <= 30 || frame % 2 == 0; }
+  // Publish at most 30 previews/s. Count their intervals in video ticks so
+  // the unwatched timeout stays at two seconds even at higher output rates.
+  std::uint32_t preview_stride() const { return (cfg.fps + 29) / 30; }
 
   // Hands the canvas picture to its preview and encoder.
   void deliver(Canvas& c, MediaTime at, bool preview, bool first_preview_of_tick) {
-    if (!c.composed) return;
+    if (!c.composed || (!c.video.pipeline && !(c.preview && preview))) return;
     VideoFrame f = c.result;
     f.pts = origin + at;
     if (c.preview && preview) {
       c.preview->publish(f);
+      const auto drops = c.preview->dropped();
       if (first_preview_of_tick) {
         // A drop here means the UI did not take what the previous tick left.
-        const bool dropped = c.preview->dropped() != c.seen_drops;
-        c.unclaimed_ticks = !dropped ? 0 : std::min(c.unclaimed_ticks + 1, cfg.fps * kUnwatchedAfterSeconds);
+        const auto timeout = cfg.fps * kUnwatchedAfterSeconds;
+        c.unclaimed_ticks = drops == c.seen_drops ? 0 : std::min(c.unclaimed_ticks + preview_stride(), timeout);
       }
-      c.seen_drops = c.preview->dropped();
+      c.seen_drops = drops;
     }
-    if (c.video.pipeline) c.video.pipeline->push_video(f, at);
+    if (c.video.pipeline && c.video.pipeline->push_video(f, at))
+      c.direct_frames.fetch_add(1, std::memory_order_relaxed);
   }
 
   // The sum of two chunks of the same shape, clamped.
@@ -496,20 +509,24 @@ struct MediaEngine::Impl {
         next_video += due - 1;
         frames_skipped.fetch_add(static_cast<std::uint64_t>(due - 1), std::memory_order_relaxed);
       }
-      Inputs in;
-      {
-        std::lock_guard lock(src_mutex);
-        in.scene = scene;
-        for (std::size_t c = 0; c < 2; ++c) in.overlays[c] = overlays[c];
-        in.screen = frames[0];
-        in.camera = frames[1];
-      }
-      const bool shown = due > 1 || preview_due(next_video);
-      for (Canvas& c : canvases) {
-        if (c.video.pipeline || shown) compose(c, in);
+      const auto stride = preview_stride();
+      const auto next_preview = (next_video + stride - 1) / stride * stride;
+      const bool shown = rel >= video_pts(next_preview);
+      if (shown || canvases[0].video.pipeline || canvases[1].video.pipeline) {
+        Inputs in;
+        {
+          std::lock_guard lock(src_mutex);
+          in.scene = scene;
+          for (std::size_t c = 0; c < 2; ++c) in.overlays[c] = overlays[c];
+          in.screen = frames[0];
+          in.camera = frames[1];
+        }
+        for (Canvas& c : canvases) {
+          if (c.video.pipeline || shown) compose(c, in, shown);
+        }
       }
       for (bool first = true; rel >= video_pts(next_video);) {
-        const bool preview = preview_due(next_video);
+        const bool preview = next_video % stride == 0;
         for (Canvas& c : canvases) deliver(c, video_pts(next_video), preview, first);
         if (preview) first = false;
         frames_composed.fetch_add(1, std::memory_order_relaxed);
@@ -786,12 +803,15 @@ MediaStats MediaEngine::stats() const {
   s.frames_skipped = i.frames_skipped.load();
   s.source_frames_rejected = i.rejected.load();
   s.audio_packets = i.audio_packets.load();
+  s.audio_bytes = i.audio_bytes.load();
   s.encoder_running = i.audio_running.load();
   for (const auto& c : i.canvases) {
     CanvasStats& out = s.canvases[canvas_index(c.id)];
     out.compositions = c.compositions.load();
     out.preview_frames_dropped = c.preview ? c.preview->dropped() : 0;
     out.video_packets = c.video_packets.load();
+    out.video_bytes = c.video_bytes.load();
+    out.direct_frames = c.direct_frames.load();
     out.keyframes = c.keyframes.load();
     out.encoder_starts = c.encoder_starts.load();
     out.encoder_running = c.encoder_running.load();

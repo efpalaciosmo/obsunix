@@ -15,6 +15,8 @@
 
 namespace obsunix::media {
 
+struct EncoderTarget;
+
 struct EncoderConfig {
   // Which branches the graph has. The engine runs one video-only graph per
   // canvas and one audio-only graph shared by all of them.
@@ -78,7 +80,10 @@ class EncoderPipeline {
 
   // `pts` is relative to the engine's origin. The composed frame must be packed
   // Bgra8 at the configured size; its storage is shared, not copied.
-  void push_video(const VideoFrame& frame, MediaTime pts);
+  // Borrow a writable VA surface until the next prepare_target(). The encoder
+  // uses it only when the compositor marks it written, otherwise it uses BGRA.
+  EncoderTarget* prepare_target();
+  bool push_video(const VideoFrame& frame, MediaTime pts);
   void push_audio(const AudioBlock& chunk, MediaTime pts);
 
   // Asks the video encoder for an immediate keyframe.
