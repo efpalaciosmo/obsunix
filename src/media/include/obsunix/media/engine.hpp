@@ -134,6 +134,7 @@ class MediaEngine final : public VideoSink, public AudioSink, public PacketDistr
   void set_layout(Layout layout);
   Layout layout() const;
   void set_mic_settings(MicSettings mic);
+  std::optional<float> filtered_mic_level() const;
   void set_system_audio_settings(MicSettings settings);
   // How overlays are drawn; without one they are left out. Set it before the
   // first scene. Overlays are drawn on the thread that calls set_scene() or

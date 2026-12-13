@@ -75,7 +75,11 @@ SavedSettings load_settings(const std::filesystem::path& file) {
     } else if ((f[0] == "mic" || f[0] == "system-audio") && f.size() == 3) {
       float gain = 1.0f;
       if (!number(f[1], gain) || !(gain >= 0.0f && gain <= MicSettings::kMaxGain)) continue;
-      (f[0] == "mic" ? out.mic : out.system_audio) = MicSettings{gain, f[2] == "muted"};
+      auto& settings = f[0] == "mic" ? out.mic : out.system_audio;
+      settings.gain = gain;
+      settings.muted = f[2] == "muted";
+    } else if (f[0] == "mic-denoise" && f.size() == 2) {
+      out.mic.noise_suppression = f[1] == "on";
     } else if (f[0] == "recording" && f.size() == 2) {
       out.recording_folder = std::string(f[1]);
     } else if (f[0] == "destination" && f.size() == 6) {
@@ -112,6 +116,7 @@ bool save_settings(const std::filesystem::path& file, const SavedSettings& s) {
           << (settings.muted ? "muted" : "on") << '\n';
     };
     audio("mic", s.mic);
+    if (s.mic.noise_suppression) out << "mic-denoise\ton\n";
     audio("system-audio", s.system_audio);
     if (!s.recording_folder.empty()) {
       out << "recording\t" << one_field(s.recording_folder.string()) << '\n';
@@ -146,6 +151,7 @@ void SettingsStore::restore(const std::filesystem::path& default_folder) {
   if (saved.video != VideoSettings{}) core_.submit(SetVideoSettings{saved.video});
   if (saved.mic.gain != MicSettings{}.gain) core_.submit(SetMicGain{saved.mic.gain});
   if (saved.mic.muted) core_.submit(SetMicMuted{true});
+  if (saved.mic.noise_suppression) core_.submit(SetMicNoiseSuppression{true});
   if (saved.system_audio.gain != MicSettings{}.gain) {
     core_.submit(SetSystemGain{saved.system_audio.gain});
   }

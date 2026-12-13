@@ -1,5 +1,7 @@
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <random>
 
 #include "decode_support.hpp"
 #include "engine_rig.hpp"
@@ -419,8 +421,9 @@ OBSUNIX_TEST(binder_applies_scene_and_source_state_from_the_core) {
   client.issue(SetLayout{Layout::ScreenWithCameraOverlay});
   client.issue(SetMicGain{2.0f});
   client.issue(SetMicMuted{true});
+  client.issue(SetMicNoiseSuppression{true});
   CHECK(rig.engine->stats().layout == Layout::ScreenWithCameraOverlay);
-  CHECK(rig.engine->stats().mic == (MicSettings{.gain = 2.0f, .muted = true}));
+  CHECK(rig.engine->stats().mic == (MicSettings{.gain = 2.0f, .muted = true, .noise_suppression = true}));
 
   // The screen opens: frames of that session appear in the preview.
   client.issue(SelectSource{SourceSlot::Screen, std::nullopt});
@@ -471,6 +474,38 @@ OBSUNIX_TEST(binder_applies_scene_and_source_state_from_the_core) {
   client.issue(RemoveSource{SourceSlot::Camera});
   rig.run(milliseconds(100));
   CHECK(is_color(pixel(*rig.preview.take(), 160, 90), 0x000000));
+}
+
+OBSUNIX_TEST(deepfilter_removes_mic_noise_before_the_shared_aac_mix) {
+  if (!std::getenv("OBSUNIX_DEEPFILTER_DIR")) return;
+  auto config = test_config();
+  config.audio_max_buffer_ms = 1200;
+  Rig rig(config);
+  rig.mic_on = false;
+  rig.engine->set_mic_settings({.noise_suppression = true});
+  rig.engine->on_video_frame(SourceSlot::Screen, kScreenSession, solid(320, 180, kRed));
+  AudioBlock noise;
+  noise.frame_count = 48000;
+  noise.layout = ChannelLayout::Mono;
+  auto samples = std::make_shared<std::vector<float>>(noise.frame_count);
+  std::mt19937 random(42);
+  for (auto& s : *samples) s = std::uniform_real_distribution<float>(-0.4f, 0.4f)(random);
+  noise.samples = samples;
+  rig.engine->on_audio_block(SourceSlot::Microphone, kMicSession, noise);
+  const auto tone = obsunix::testing::make_sine_block(48000, ChannelLayout::Mono, 48000, 440, 0.2f, {});
+  rig.engine->on_audio_block(SourceSlot::SystemAudio, SessionId{21}, tone);
+  REQUIRE(wait_until([&] { return rig.engine->stats().audio.filter_ready_frames == noise.frame_count; }));
+
+  CollectingSink sink;
+  rig.engine->attach(OutputKind::Recording, sink);
+  rig.run(milliseconds(950));
+  rig.engine->stop();
+  const auto stats = rig.engine->stats();
+  CHECK(stats.audio.filtered_frames > 44000);
+  CHECK_EQ(stats.system_audio.filtered_frames, 0u);
+  const auto audio = decode_audio(sink.packets());
+  const auto rms = audio.rms(0.4, 0.8);
+  CHECK(rms > 0.12 && rms < 0.16);  // only the 0.2 peak system tone remains
 }
 
 OBSUNIX_TEST(system_audio_is_mixed_with_the_microphone_at_its_own_volume) {

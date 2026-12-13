@@ -2,8 +2,7 @@
 
 Composition of the horizontal and vertical canvases, timing, previews, and
 H.264/AAC encoding (on the GPU when it can) behind the core's `VideoSink`, `AudioSink`, and
-`PacketDistributor` interfaces. Contract revision used: `obsunix-contract/6`. No
-public header under `include/obsunix/` was changed.
+`PacketDistributor` interfaces. The shared contract is `obsunix-contract/7`.
 
 ## Entry points
 
@@ -80,6 +79,15 @@ core.subscribe(binder);
   buffer is filled before real samples are released. The mic gain and mute are applied per 1024-frame chunk
   with `apply_mic_settings`, so a mute takes effect within about 21 ms even for queued audio. Missing input,
   disconnection, or underrun produces silence with unbroken timestamps. Known cost: about 45 ms of fixed mic latency.
+* **Mic noise suppression.** With `SetMicNoiseSuppression{true}`, a background thread reads 480-frame
+  mono blocks from the existing 48 kHz jitter buffer. A single local helper runs DeepFilterNet for the
+  meter, recording and all streams. The device callback and media clock never wait for inference.
+  The [v0.5.6 LADSPA implementation](https://github.com/Rikorose/DeepFilterNet/blob/v0.5.6/ladspa/src/lib.rs)
+  can block in `run` and its inference thread outlives plugin cleanup. A separate process lets OBSUnix
+  release the model on mute, zero gain, disable or source replacement. During initialization, a missed
+  deadline or a failure, the mixer uses the original samples. A failure is shown in the mixer.
+  Filtered speech is centered in stereo, with about 20 ms additional delay measured on the reference
+  clip. Gain and mute still apply at pull time. Desktop audio bypasses the filter.
 * **Clock drift.** Each audio source compares its resampled duration with elapsed capture time.
   Every two seconds the timeline adjusts the resampling step using the smoothed error (at most
   ±2000 ppm). A clock jump, new source or buffer discontinuity restarts measurement. With no

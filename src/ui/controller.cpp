@@ -1060,6 +1060,11 @@ void StudioController::activate(ControlId id) {
       ui_.menu.reset();
       mark();
       break;
+    case Action::ToggleMicDenoise:
+      if (ui_.pending.denoise) break;
+      ui_.pending.denoise = true;
+      submit(SetMicNoiseSuppression{!snapshot_.scene.mic.noise_suppression});
+      break;
     case Action::ToggleMute:
       if (ui_.pending.mute) break;
       ui_.pending.mute = true;

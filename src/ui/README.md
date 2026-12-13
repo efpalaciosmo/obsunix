@@ -1,6 +1,6 @@
 # Studio UI
 
-Contract revision used: `obsunix-contract/6`. Owned paths: `src/ui/`, `tests/ui/`.
+Contract revision used: `obsunix-contract/7`. Owned paths: `src/ui/`, `tests/ui/`.
 
 ## What is here
 
@@ -43,6 +43,7 @@ renderer are always built.
   The arrows provide the same action. Overlays stay above these two sources. *Fill canvas* applies to the selected layer
   or overlay on the canvas being edited. Scene edits stay available during a broadcast or recording.
 * **Audio mixer** groups the microphone and desktop audio with their device, level, mute and gain.
+  **Mic filter** (**FX** in a narrow panel) toggles DeepFilterNet. Its tooltip describes the effect and reports when the engine falls back to unfiltered audio after a failure.
 * **Destinations** shows the canvas, switch and connection state of each destination. Hover over
   the switch or focus it to see the public server address. Platform icons use the server host.
   Other endpoints use the generic broadcast symbol. The editor offers YouTube, Twitch,

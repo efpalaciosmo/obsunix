@@ -36,6 +36,7 @@ finish-args:
   # socket, and raw /dev/video access.
 
 modules:
+  - deepfilter.json
   - name: obsunix
     buildsystem: meson
     config-opts:

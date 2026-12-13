@@ -14,19 +14,23 @@ set -eu
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$here/../.." && pwd -P)
 sdk=org.gnome.Sdk//51
+filter_dir="$root/build-flatpak/src/media"
 
 sandbox() {
   flatpak run --filesystem="$root" --filesystem=xdg-run/pipewire-0 --socket=wayland --device=dri --share=network \
-    --command=sh "$sdk" -c "cd '$root' && $*"
+    --env=OBSUNIX_DEEPFILTER_DIR="$filter_dir" --command=sh "$sdk" -c "cd '$root' && $*"
 }
 
 build() {
-  sandbox '[ -d build-flatpak ] || meson setup build-flatpak -Dwerror=true; meson compile -C build-flatpak'
+  sandbox 'set -e
+    [ -f build-flatpak/build.ninja ] || meson setup build-flatpak -Dwerror=true
+    python3 packaging/flatpak/deepfilter.py
+    meson compile -C build-flatpak'
 }
 
 case "${1:-shell}" in
   shell) exec flatpak run --filesystem="$root" --filesystem=xdg-run/pipewire-0 --socket=wayland --device=dri --share=network \
-           --command=bash "$sdk" -c "cd '$root' && exec bash" ;;
+           --env=OBSUNIX_DEEPFILTER_DIR="$filter_dir" --command=bash "$sdk" -c "cd '$root' && exec bash" ;;
   build) build ;;
   test)  shift; build; sandbox "meson test -C build-flatpak --print-errorlogs $*" ;;
   run)   shift; build; sandbox "build-flatpak/src/app/obsunix $*" ;;

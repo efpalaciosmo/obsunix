@@ -54,7 +54,8 @@ void put(std::ostream& os, const SourceState& s) {
 
 void put(std::ostream& os, const SceneState& s) {
   os << "scene layout=" << to_string(s.layout) << " mic.gain=" << s.mic.gain
-     << " mic.muted=" << (s.mic.muted ? "yes" : "no") << " system.gain=" << s.system_audio.gain
+     << " mic.muted=" << (s.mic.muted ? "yes" : "no") << (s.mic.noise_suppression ? " mic.denoise=yes" : "")
+     << " system.gain=" << s.system_audio.gain
      << " system.muted=" << (s.system_audio.muted ? "yes" : "no") << " active=" << s.active.value
      << " scenes=" << s.scenes.size();
   for (const auto& scene : s.scenes) {

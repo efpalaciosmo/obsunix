@@ -358,6 +358,12 @@ AudioStripView build_audio_strip(const Snapshot& snap, const LocalUi& ui, Source
   v.gain = mine ? ui.gain_drag.value_or(settings.gain) : settings.gain;
   v.gain_pending = mine && (ui.gain_drag.has_value() || ui.pending.gain);
   v.gain_text = percent(v.gain);
+  if (mic) {
+    const bool on = settings.noise_suppression;
+    const bool failed = on && ui.usage.mic_filter_failed;
+    v.denoise = {failed ? "Mic filter failed" : on ? "Mic filter on" : "Mic filter off",
+                 true, ui.pending.denoise, on, failed ? Tone::Bad : Tone::Neutral};
+  }
   v.muted = settings.muted;
   v.mute.label = v.muted ? "Unmute" : "Mute";
   v.mute.active = v.muted;
@@ -1308,6 +1314,7 @@ std::vector<ControlId> focus_order(const StudioView& v) {
   }
   if (dock.visible[Mixer]) {
     add_source(v.mic.device);
+    add(control(Action::ToggleMicDenoise));
     add(control(Action::ToggleMute));
     add(control(Action::MicGain));
     const auto& system = v.system_audio.device;

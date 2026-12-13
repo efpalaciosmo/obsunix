@@ -1,9 +1,12 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <optional>
+#include <thread>
 #include <vector>
 
 #include "obsunix/media.hpp"
@@ -17,6 +20,9 @@ struct AudioStats {
   std::uint64_t underruns = 0;          // input ran dry after it had started
   std::uint64_t overflow_frames = 0;    // oldest frames discarded to bound latency
   std::uint64_t frames_received = 0;
+  std::uint64_t filtered_frames = 0;  // delivered with noise suppression
+  std::uint32_t filter_ready_frames = 0;  // queued at the head of the jitter buffer
+  bool filter_failed = false;
   double correction_ppm = 0;  // positive: consume input faster
 };
 
@@ -47,6 +53,8 @@ class AudioTimeline {
   // applied, stamped `pts`.
   AudioBlock pull(MediaTime pts);
 
+  // Pre-gain peak on the same -60..0 dB scale as the device meter.
+  std::optional<float> filtered_level() const;
   MicSettings mic() const;
   AudioStats stats() const;
   std::uint32_t chunk_frames() const noexcept { return chunk_frames_; }
@@ -64,6 +72,18 @@ class AudioTimeline {
   MicSettings mic_;
   AudioStats stats_;
 
+  // Positions in the resampled stream. A filter result is useful only while
+  // the corresponding dry samples are still in the jitter buffer.
+  bool filtering() const;
+  void reset_filter();
+  void run_filter(std::stop_token stop);
+  std::uint64_t head_ = 0;
+  std::uint64_t filter_epoch_ = 0;
+  std::uint64_t wet_begin_ = 0, wet_end_ = 0;
+  std::vector<float> wet_;
+  std::optional<float> filtered_peak_;
+  std::condition_variable_any filter_wake_;
+
   // Linear resampler state per source rate (guarded by mutex_).
   std::uint32_t src_rate_ = 0;
   double src_pos_ = 0.0;
@@ -77,6 +97,7 @@ class AudioTimeline {
   std::uint64_t measured_frames_ = 0;
   double phase_seconds_ = 0;
   double filtered_phase_ = 0;
+  std::jthread filter_thread_;  // joined before destroying the buffers
 };
 
 }  // namespace obsunix::media

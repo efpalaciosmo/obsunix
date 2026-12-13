@@ -671,6 +671,12 @@ struct Core::Impl {
     commit(next, id);
   }
 
+  void execute(CommandId id, const SetMicNoiseSuppression& c) {
+    auto next = state.scene;
+    next.mic.noise_suppression = c.enabled;
+    commit(next, id);
+  }
+
   void execute(CommandId id, const SetSystemGain& c) {
     if (!std::isfinite(c.gain) || c.gain < 0.0f || c.gain > MicSettings::kMaxGain) {
       return reject(id, "System audio volume is out of range");

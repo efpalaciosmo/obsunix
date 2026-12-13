@@ -12,7 +12,9 @@ obsunix_media_core_lib = static_library(
   'obsunix-media-core',
   'compositor.cpp',
   'audio_timeline.cpp',
+  'deep_filter.cpp',
   'packet_router.cpp',
+  cpp_args: ['-DOBSUNIX_FILTER_DIR="@0@"'.format(get_option('prefix') / get_option('libexecdir') / 'obsunix')],
   include_directories: [obsunix_inc, media_inc],
   dependencies: [obsunix_core_dep],
 )
@@ -94,4 +96,10 @@ if overlay_pango.found()
   )
 else
   message('pangocairo missing: overlays will not be drawn')
+endif
+
+if meson.get_compiler('cpp').has_header('ladspa.h')
+  executable('obsunix-deepfilter', 'deep_filter_worker.cpp',
+             dependencies: meson.get_compiler('cpp').find_library('dl'),
+             install: true, install_dir: get_option('libexecdir') / 'obsunix')
 endif

@@ -40,6 +40,7 @@ Enable a camera, add it to a shared screen, and turn it off during a recording. 
 ### 3. Microphone capture and controls
 
 - Users can choose one microphone, see its input level before starting, adjust its volume, and mute or unmute it. The selected device and mute state are visible in the studio.
+- Turn on **Mic filter** in **Audio mixer** (**FX** in a narrow panel) for local [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) noise suppression. The setting starts off and persists across launches. The meter shows the filtered microphone level once the model is ready. Desktop audio stays separate.
 - The microphone routes to the recording and stream. The preview shows the level without playing the microphone back through the speakers.
 - Device changes and mute changes take effect during an active session. If the microphone disconnects, video continues and the UI prompts the user to pick another device.
 - Both outputs can run with the microphone disabled.

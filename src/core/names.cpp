@@ -68,6 +68,7 @@ std::string_view command_name(const Command& command) noexcept {
     std::string_view operator()(const RemoveSource&) const { return "RemoveSource"; }
     std::string_view operator()(const SetLayout&) const { return "SetLayout"; }
     std::string_view operator()(const SetMicGain&) const { return "SetMicGain"; }
+    std::string_view operator()(const SetMicNoiseSuppression&) const { return "SetMicNoiseSuppression"; }
     std::string_view operator()(const SetMicMuted&) const { return "SetMicMuted"; }
     std::string_view operator()(const SetRecordingLocation&) const { return "SetRecordingLocation"; }
     std::string_view operator()(const StartRecording&) const { return "StartRecording"; }

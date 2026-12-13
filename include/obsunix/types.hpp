@@ -129,6 +129,7 @@ struct MicSettings {
 
   float gain = 1.0f;
   bool muted = false;
+  bool noise_suppression = false;  // microphone only
 
   bool operator==(const MicSettings&) const = default;
 };

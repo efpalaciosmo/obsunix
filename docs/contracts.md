@@ -29,6 +29,7 @@ Core commands and state carry application values. D-Bus proxies, PipeWire handle
 - Since `obsunix-contract/4`: system audio is a fourth source slot (`SourceSlot::SystemAudio`, with its own volume and mute); `AudioSink::on_audio_block` names the slot; `CoreAdapters::system_audio` is optional. Scenes hold text and image overlays (`AddOverlay`, `UpdateOverlay`, `SetOverlayBox`, `RemoveOverlay`), drawn above the sources on each canvas. Outputs still need a visible video source. Platform accounts and chat are a separate interface (`accounts.hpp`) that the core does not know about.
 - Since `obsunix-contract/5`: `Accounts` sets up YouTube broadcasts (`prepare_live`, `ingest`, `set_visibility`; `AccountState::live`). The stream key is returned by `ingest()` and is never part of a snapshot.
 - Since `obsunix-contract/6`: `UndoSceneEdit` and `RedoSceneEdit` restore scene lists and their active scene, leaving audio and output settings alone. `SceneState` exposes `can_undo` and `can_redo`. Use a distinct nonzero `gesture` per drag in `SetLayer` and `SetOverlayBox` to group its updates. The last 100 edits are kept in memory only.
+- Since `obsunix-contract/7`, `SetMicNoiseSuppression` changes `scene.mic.noise_suppression` across scenes. P7 persists the preference (off in older settings), P6 exposes it in the mixer and P3 filters only the microphone before gain and the shared mix. Verify mute, source replacement and unaffected system audio with the filter enabled.
 
 ## Media exchange
 

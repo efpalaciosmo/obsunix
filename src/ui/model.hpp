@@ -70,6 +70,7 @@ enum class Action : std::uint8_t {
   RemoveSource,  // arg: SourceSlot (also cancels a pending open)
   PickMenuItem,  // arg: index into the open device menu (== item count: refresh)
   CloseMenu,
+  ToggleMicDenoise,
   ToggleMute,
   MicGain,  // slider
   ToggleSystemMute,
@@ -283,6 +284,7 @@ struct AudioStripView {
   std::string gain_text;
   bool muted = false;
   Button mute;
+  Button denoise;
   std::optional<float> level;  // 0..1 if the host feeds levels
   bool meter_live = false;     // device is active and not muted
 };
@@ -539,6 +541,7 @@ struct PendingFlags {
   std::array<bool, kSlotCount> layer_toggle{};
   bool layer_order = false;
   bool mute = false;
+  bool denoise = false;
   bool system_mute = false;
   bool gain = false;  // of LocalUi::gain_slot
   std::array<bool, kSlotCount> select{};
@@ -613,6 +616,7 @@ struct UsageStats {
   std::optional<int> cpu_percent;  // of all processors
   std::optional<int> gpu_percent;  // the busiest engine this process uses
   std::array<std::optional<std::uint32_t>, 2> kbps;  // encoded, by canvas_index()
+  bool mic_filter_failed = false;
   bool operator==(const UsageStats&) const = default;
 };
 

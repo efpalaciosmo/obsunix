@@ -950,6 +950,17 @@ class Builder {
 
   void mixer(Rect r) {
     heading(r, "AUDIO MIXER");
+    const auto id = control(Action::ToggleMicDenoise);
+    const auto& filter = v_.mic.denoise;
+    const bool compact = r.w < 221;
+    const float width = compact ? 68 : 130;
+    const Rect box{r.right() - width, r.y + 2, width, 24};
+    Button toggle = filter;
+    if (compact) toggle.label = filter.tone == Tone::Bad ? "Mic FX !" : filter.active ? "FX on" : "FX off";
+    button(id, box, toggle);
+    if (filter.active && filter.tone != Tone::Bad) stroke(box, colors_.good, 1, 7);
+    hint(id, filter.tone == Tone::Bad ? "DeepFilterNet unavailable. Microphone audio is unfiltered."
+                                     : "DeepFilterNet · Reduce background noise on the microphone");
     const float half = std::floor((r.h - 32) / 2);
     audio_row({r.x, r.y + 32, r.w, half}, v_.mic, Action::MicGain, Action::ToggleMute);
     fill({r.x, r.y + 32 + half, r.w, 1}, colors_.divider);

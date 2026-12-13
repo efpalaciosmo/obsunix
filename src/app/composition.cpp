@@ -293,7 +293,13 @@ std::unique_ptr<Composition> Composition::create(CompositionOptions options) {
 }
 
 std::optional<float> Composition::mic_level() const {
-  return impl_->mic_level ? impl_->mic_level() : std::nullopt;
+  const auto input = impl_->mic_level ? impl_->mic_level() : std::nullopt;
+#ifdef OBSUNIX_APP_HAVE_MEDIA
+  if (input && impl_->engine) {
+    if (auto filtered = impl_->engine->filtered_mic_level()) return filtered;
+  }
+#endif
+  return input;
 }
 
 std::optional<float> Composition::system_level() const {

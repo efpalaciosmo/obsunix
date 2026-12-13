@@ -696,7 +696,11 @@ Layout MediaEngine::layout() const {
   return impl_->scene.layout;
 }
 void MediaEngine::set_mic_settings(MicSettings mic) { impl_->timeline.set_mic(mic); }
+std::optional<float> MediaEngine::filtered_mic_level() const {
+  return impl_->timeline.filtered_level();
+}
 void MediaEngine::set_system_audio_settings(MicSettings settings) {
+  settings.noise_suppression = false;
   impl_->system_timeline.set_mic(settings);
 }
 

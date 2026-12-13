@@ -1,4 +1,6 @@
 #include <cmath>
+#include <cstdlib>
+#include <random>
 
 #include "media_test_support.hpp"
 #include "obsunix/media/audio_timeline.hpp"
@@ -179,4 +181,60 @@ OBSUNIX_TEST(audio_does_not_chase_an_isolated_late_timestamp) {
     t.pull({});
   }
   CHECK(std::abs(t.stats().correction_ppm) < 50);
+}
+
+OBSUNIX_TEST(noise_suppression_falls_back_to_audio_at_an_unsupported_engine_rate) {
+  AudioTimeline t(44100, kChunk, 0, 44100);
+  t.set_mic({.gain = 2.0f, .noise_suppression = true});
+  t.push(constant_block(kChunk, 0.2f, ChannelLayout::Mono, 44100));
+  CHECK(t.stats().filter_failed);
+  CHECK_EQ(peak(t.pull({})), 0.4f);
+  t.set_mic({});
+  CHECK(!t.stats().filter_failed);
+}
+
+OBSUNIX_TEST(deepfilter_suppresses_noise_and_never_replays_audio_after_a_reset) {
+  // dev.sh stages the real model. Pure builds without LADSPA still run the
+  // fallback and all the other audio tests.
+  if (!std::getenv("OBSUNIX_DEEPFILTER_DIR")) return;
+  AudioTimeline t(kRate, kChunk, 2160, kRate);
+  t.set_mic({.noise_suppression = true});
+  auto samples = std::make_shared<std::vector<float>>(24000);
+  std::mt19937 random(42);
+  for (auto& sample : *samples) sample = std::uniform_real_distribution<float>(-0.2f, 0.2f)(random);
+  AudioBlock noise;
+  noise.layout = ChannelLayout::Mono;
+  noise.frame_count = samples->size();
+  noise.samples = samples;
+  t.push(noise);
+  REQUIRE(obsunix::media::testing::wait_until([&] {
+    return t.stats().filter_failed || t.stats().filter_ready_frames == noise.frame_count;
+  }));
+  REQUIRE(!t.stats().filter_failed);
+  double power = 0;
+  for (int i = 0; i < 18; ++i) {
+    const auto at = std::chrono::nanoseconds(i * 1'000'000'000LL * kChunk / kRate);
+    const auto out = t.pull(at);
+    CHECK_EQ(out.pts, at);
+    REQUIRE_EQ(out.frame_count, kChunk);
+    if (i >= 8) {
+      for (auto s : out.interleaved()) power += s * s;
+    }
+  }
+  CHECK_EQ(t.stats().filtered_frames, 18 * kChunk);
+  CHECK(t.filtered_level().has_value());
+  CHECK(std::sqrt(power / (10 * kChunk * 2)) < 0.03);
+  t.set_mic({.muted = true, .noise_suppression = true});
+  CHECK_EQ(peak(t.pull({})), 0.0f);
+  CHECK_EQ(t.stats().filter_ready_frames, 0u);
+  CHECK(!t.filtered_level());
+  t.set_mic({});
+  CHECK(peak(t.pull({})) > 0.15f);
+  t.set_mic({.noise_suppression = true});
+  t.push(noise);
+  t.reset();
+  CHECK_EQ(peak(t.pull({})), 0.0f);
+  t.set_mic({.gain = 2.0f});
+  t.push(constant_block(3000, 0.125f));
+  CHECK_EQ(peak(t.pull({})), 0.25f);
 }

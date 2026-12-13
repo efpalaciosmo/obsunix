@@ -61,7 +61,8 @@ struct SetLayerOnTop {
 // Linear gain in [0, MicSettings::kMaxGain].
 struct SetMicGain { float gain = 1.0f; };
 struct SetMicMuted { bool muted = false; };
-// The same for the system audio; the two are mixed.
+struct SetMicNoiseSuppression { bool enabled = false; };
+// Independent gain and mute for the system audio.
 struct SetSystemGain { float gain = 1.0f; };
 struct SetSystemMuted { bool muted = false; };
 
@@ -146,7 +147,7 @@ struct StartRecording {};
 struct StopRecording {};
 
 using Command = std::variant<ListSources, SelectSource, RemoveSource, SetLayout,
-                             SetMicGain, SetMicMuted, SetRecordingLocation,
+                             SetMicGain, SetMicMuted, SetMicNoiseSuppression, SetRecordingLocation,
                              StartRecording, StopRecording, CreateScene,
                              DuplicateScene, RenameScene, RemoveScene, SelectScene,
                              SetLayer, SetLayerOnTop, AddDestination,

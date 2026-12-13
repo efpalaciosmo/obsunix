@@ -157,5 +157,5 @@ OBSUNIX_TEST(command_names_carry_no_arguments) {
 }
 
 OBSUNIX_TEST(the_contract_revision_is_published) {
-  CHECK_EQ(std::string(kContractRevision), "obsunix-contract/6");
+  CHECK_EQ(std::string(kContractRevision), "obsunix-contract/7");
 }

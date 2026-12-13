@@ -35,6 +35,23 @@ void ready_for_outputs(StudioRig& rig) {
 
 }  // namespace
 
+OBSUNIX_TEST(microphone_noise_filter_waits_for_confirmation_and_leaves_system_audio_alone) {
+  StudioRig rig;
+  const auto filter = control(Action::ToggleMicDenoise);
+  rig.click(filter);
+  rig.click(filter);
+  CHECK_EQ(rig.count("SetMicNoiseSuppression"), 1);
+  CHECK(rig.ctl.view().mic.denoise.pending);
+  CHECK(!rig.ctl.view().mic.denoise.active);
+  rig.pump();
+  CHECK(rig.ctl.view().mic.denoise.active);
+  CHECK(!rig.ctl.view().mic.denoise.pending);
+  CHECK_EQ(rig.ctl.snapshot().scene.system_audio, MicSettings{});
+  rig.click(filter);
+  rig.pump();
+  CHECK(!rig.ctl.snapshot().scene.mic.noise_suppression);
+}
+
 OBSUNIX_TEST(an_action_is_pending_until_the_core_confirms_it) {
   StudioRig rig;
   const auto mute = control(Action::ToggleMute);

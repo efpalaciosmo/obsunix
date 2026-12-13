@@ -61,6 +61,11 @@ for want in 'portal built' 'PipeWire built' 'studio window: built' 'media engine
 done
 
 echo "camera and microphone"
+case "$(uname -m)" in
+  x86_64|aarch64)
+    in_sandbox /app/libexec/obsunix/obsunix-deepfilter </dev/null &&
+      pass "DeepFilterNet model loads" || fail "DeepFilterNet model loads" ;;
+esac
 devs=$(flatpak run "$app" --devices 2>/dev/null)
 printf '%s\n' "$devs" | grep -q '^microphones: [1-9]' && pass "microphones visible from the sandbox ($(printf '%s\n' "$devs" | sed -n 's/^microphones: //p'))" \
   || skip "microphones visible from the sandbox" "none found: no PipeWire access or no microphone"

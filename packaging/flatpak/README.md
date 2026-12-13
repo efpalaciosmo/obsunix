@@ -26,6 +26,15 @@ would never be used. On a system with the VA-API H.264 plugin and driver, opt
 in per launch with `flatpak run --env=OBSUNIX_VIDEO_ENCODER=vah264enc org.obsunix.OBSUnix`.
 Append `--encode-check` for a headless check before opening the studio.
 
+## Microphone noise suppression
+
+On x86_64 and aarch64, `deepfilter.json` pins the official
+[DeepFilterNet v0.5.6](https://github.com/Rikorose/DeepFilterNet/releases/tag/v0.5.6)
+LADSPA library with the embedded model and the MIT license. The SDK build downloads the
+library on first build and checks its SHA-256 against the same manifest. The installed package
+runs offline and requires no extra permissions. The helper and its library live under
+`/app/libexec/obsunix`. The SDK wrapper points `OBSUNIX_DEEPFILTER_DIR` at their build directory.
+
 ## Commands
 
 ```sh

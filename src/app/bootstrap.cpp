@@ -382,6 +382,7 @@ int run_studio_window(std::ostream& err) {
   config.hooks.open_folder = open_folder;
   config.hooks.usage = [&app, meter = std::make_shared<UsageMeter>(std::thread::hardware_concurrency())] {
     auto reading = read_process_usage();
+    bool filter_failed = false;
 #ifdef OBSUNIX_APP_HAVE_MEDIA
     if (const auto* engine = app->engine()) {
       const auto stats = engine->stats();
@@ -389,9 +390,12 @@ int run_studio_window(std::ostream& err) {
         if (stats.canvases[c].encoder_running) reading.video_bytes[c] = stats.canvases[c].video_bytes;
       }
       reading.audio_bytes = stats.audio_bytes;
+      filter_failed = stats.audio.filter_failed;
     }
 #endif
-    return meter->add(std::move(reading));
+    auto usage = meter->add(std::move(reading));
+    usage.mic_filter_failed = filter_failed;
+    return usage;
   };
   // The sandbox sees only the Videos folder and what the portal grants, so a
   // typed path could land in a temporary filesystem and be lost.
