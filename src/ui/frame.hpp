@@ -1,7 +1,7 @@
 #pragma once
 
 // Lays the studio out and describes it as a DrawList plus the hit regions of
-// its controls. Pure function of (view, window size, scale, focus, hover): no
+// its controls. Pure function of (view, window size, scale, palette, input): no
 // state, no GL, no Wayland. Coordinates are logical pixels; the renderer
 // multiplies by `scale`.
 
@@ -10,6 +10,7 @@
 #include "draw.hpp"
 #include "model.hpp"
 #include "text.hpp"
+#include "theme.hpp"
 
 namespace obsunix::ui {
 
@@ -27,6 +28,8 @@ struct FrameInputs {
   std::optional<ControlId> hover;
   bool preview_present = false;           // the shell has a horizontal preview frame
   bool vertical_preview_present = false;  // and a vertical one
+  bool show_tooltip = false;
+  const theme::Palette& palette = theme::kDefault;
 };
 
 struct Frame {

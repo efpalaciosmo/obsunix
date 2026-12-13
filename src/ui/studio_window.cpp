@@ -30,7 +30,8 @@
 #include "fractional-scale-v1-client-protocol.h"
 #include "xdg-foreign-unstable-v2-client-protocol.h"
 #include "frame.hpp"
-#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+#ifdef OBSUNIX_UI_HAVE_PORTALS
+#include "appearance_portal.hpp"
 #include "folder_portal.hpp"
 #endif
 #include "gl_renderer.hpp"
@@ -199,15 +200,22 @@ class Window {
   std::unique_ptr<StudioController> ctl_;
   SubscriptionId subscription_;
   int wake_fd_ = -1;
-#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+#ifdef OBSUNIX_UI_HAVE_PORTALS
   std::optional<FolderPortal> folder_portal_;
   std::optional<FolderPortal> recovery_portal_;
   std::optional<FolderPortal> image_portal_;
 #endif
+  theme::Palette palette_ = theme::kDefault;
   Size logical_{0, 0};
   float scale_ = 1.0f;
   int integer_scale_ = 1;
   bool configured_ = false;
+  bool fullscreen_requested_ = false;
+  bool fullscreen_confirmed_ = false;
+  Size windowed_size_{};
+  bool pointer_down_ = false;
+  bool tooltip_visible_ = false;
+  std::optional<Clock_::time_point> tooltip_due_;
   bool frame_pending_ = false;
   bool needs_draw_ = true;
   bool done_ = false;
@@ -525,7 +533,19 @@ void Window::apply_size() {
   needs_draw_ = true;
 }
 
-void Window::on_configure_toplevel(int32_t w, int32_t h, wl_array*) {
+void Window::on_configure_toplevel(int32_t w, int32_t h, wl_array* states) {
+  bool fullscreen = false;
+  const auto* values = static_cast<const uint32_t*>(states->data);
+  for (std::size_t i = 0; i < states->size / sizeof(uint32_t); ++i) {
+    if (values[i] == XDG_TOPLEVEL_STATE_FULLSCREEN) fullscreen = true;
+  }
+  if (fullscreen_confirmed_ && !fullscreen) {
+    // The compositor can also leave fullscreen itself, optionally asking
+    // the client to choose the restored size.
+    if (ctl_) ctl_->leave_fullscreen();
+    if (windowed_size_.w > 0) logical_ = windowed_size_;
+  }
+  fullscreen_confirmed_ = fullscreen;
   if (w > 0 && h > 0) {
     logical_ = {static_cast<float>(w), static_cast<float>(h)};
   } else if (logical_.w <= 0) {
@@ -619,6 +639,10 @@ void Window::handle_key(uint32_t keycode, bool pressed, bool repeat) {
     case XKB_KEY_Return:
     case XKB_KEY_KP_Enter: key = Key::Enter; break;
     case XKB_KEY_space: key = Key::Space; break;
+    case XKB_KEY_F11:
+      if (repeat) return;
+      key = Key::F11;
+      break;
     case XKB_KEY_Escape: key = Key::Escape; break;
     case XKB_KEY_Left: key = Key::Left; break;
     case XKB_KEY_Right: key = Key::Right; break;
@@ -683,21 +707,29 @@ void Window::paste() {
 void Window::on_pointer_enter(uint32_t serial, double x, double y) {
   pointer_serial_ = serial;
   cursor_name_.clear();
-  last_x_ = static_cast<float>(x);
-  last_y_ = static_cast<float>(y);
-  if (ctl_) ctl_->pointer_motion(static_cast<float>(x), static_cast<float>(y));
-  update_cursor();
+  on_pointer_motion(x, y);
 }
 
 void Window::on_pointer_motion(double x, double y) {
   last_x_ = static_cast<float>(x);
   last_y_ = static_cast<float>(y);
-  if (ctl_) ctl_->pointer_motion(static_cast<float>(x), static_cast<float>(y));
+  if (ctl_) {
+    const auto previous = ctl_->hover();
+    ctl_->pointer_motion(last_x_, last_y_);
+    if (previous != ctl_->hover()) {
+      tooltip_visible_ = false;
+      tooltip_due_.reset();
+      if (ctl_->hover() && !pointer_down_) tooltip_due_ = Clock_::now() + std::chrono::milliseconds(500);
+    }
+  }
   update_cursor();
 }
 
 void Window::on_pointer_button(uint32_t button, uint32_t state) {
   if (!ctl_ || button != BTN_LEFT) return;
+  pointer_down_ = state == WL_POINTER_BUTTON_STATE_PRESSED;
+  tooltip_due_.reset();
+  tooltip_visible_ = false;
   // The press position is the last motion position the controller saw.
   if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
     ctl_->pointer_press(last_x_, last_y_);
@@ -736,6 +768,8 @@ void Window::update_cursor() {
     case CursorShape::Pointer: shape = "pointer"; break;
     case CursorShape::Text: shape = "text"; break;
     case CursorShape::Move: shape = "move"; break;
+    case CursorShape::ResizeWidth: shape = "ew-resize"; break;
+    case CursorShape::ResizeHeight: shape = "ns-resize"; break;
     case CursorShape::ResizeTopLeft: shape = "nw-resize"; break;
     case CursorShape::ResizeTopRight: shape = "ne-resize"; break;
     case CursorShape::ResizeBottomLeft: shape = "sw-resize"; break;
@@ -751,8 +785,8 @@ void Window::draw() {
   const auto view = ctl_->view();
   auto& [horizontal, vertical] = pictures_;
   const Frame frame = build_frame({view, logical_, scale_, *font_, ctl_->focus(), ctl_->hover(),
-                                   horizontal.frame.has_value(), vertical.frame.has_value()});
-  ctl_->set_hits(frame.hits);
+                                   horizontal.frame.has_value(), vertical.frame.has_value(), tooltip_visible_, palette_});
+  ctl_->set_hits(frame.hits, logical_);
 
   int bw = static_cast<int>(std::lround(logical_.w * scale_));
   int bh = static_cast<int>(std::lround(logical_.h * scale_));
@@ -771,6 +805,7 @@ void Window::draw() {
 int Window::poll_timeout_ms() const {
   auto now = Clock_::now();
   auto wake = next_tick_;
+  if (tooltip_due_) wake = std::min(wake, *tooltip_due_);
   if (repeat_key_ && repeat_due_ < wake) wake = repeat_due_;
   // A pending frame callback will wake us when Wayland can display more.
   if (!frame_pending_ && ctl_) {
@@ -792,6 +827,9 @@ int Window::poll_timeout_ms() const {
 }
 
 void Window::loop() {
+#ifdef OBSUNIX_UI_HAVE_PORTALS
+  AppearancePortal appearance;
+#endif
   next_tick_ = Clock_::now();
   while (!done_) {
     while (wl_display_prepare_read(display_) != 0) wl_display_dispatch_pending(display_);
@@ -826,7 +864,7 @@ void Window::loop() {
 
     // The core runs here, on the window's thread, so every observer callback
     // (including the controller) happens on one thread.
-#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+#ifdef OBSUNIX_UI_HAVE_PORTALS
     if (folder_portal_) {
       if (auto result = folder_portal_->take()) {
         ctl_->recording_folder_chosen(std::move(result->path), std::move(result->error));
@@ -856,8 +894,19 @@ void Window::loop() {
       handle_key(*repeat_key_, true, true);
       repeat_due_ = now + std::chrono::milliseconds(1000 / std::max(1, repeat_rate_));
     }
+    if (tooltip_due_ && now >= *tooltip_due_) {
+      tooltip_due_.reset();
+      tooltip_visible_ = ctl_->hover().has_value();
+      needs_draw_ = true;
+    }
     if (now >= next_tick_) {
       next_tick_ = now + std::chrono::seconds(1);
+#ifdef OBSUNIX_UI_HAVE_PORTALS
+      if (const auto colors = appearance.poll(); colors != palette_) {
+        palette_ = colors;
+        needs_draw_ = true;
+      }
+#endif
       ctl_->tick();
       if (config_.mic_level) ctl_->set_mic_level(config_.mic_level());
       if (config_.system_level) ctl_->set_system_level(config_.system_level());
@@ -893,6 +942,15 @@ void Window::loop() {
         needs_draw_ = true;
       }
     }
+    if (ctl_->fullscreen() != fullscreen_requested_) {
+      fullscreen_requested_ = ctl_->fullscreen();
+      if (fullscreen_requested_) {
+        windowed_size_ = logical_;
+        xdg_toplevel_set_fullscreen(toplevel_, nullptr);
+      } else {
+        xdg_toplevel_unset_fullscreen(toplevel_);
+      }
+    }
     if (ctl_->take_dirty()) needs_draw_ = true;
     if (ctl_->close_ready()) done_ = true;
     if (needs_draw_ && configured_ && !frame_pending_ && !done_) draw();
@@ -919,7 +977,7 @@ StudioExit Window::run() {
     if (write(fd, &one, sizeof one) < 0) { /* the loop also wakes on its own timer */ }
   };
   auto hooks = config_.hooks;
-#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+#ifdef OBSUNIX_UI_HAVE_PORTALS
   if (!hooks.choose_recording_folder) {
     folder_portal_.emplace();
     hooks.choose_recording_folder = [this, wake] { folder_portal_->start(wake, parent().get()); };
@@ -1020,7 +1078,7 @@ void Window::teardown() {
   if (pointer_) wl_pointer_destroy(pointer_);
   keyboard_ = nullptr;
   pointer_ = nullptr;
-#ifdef OBSUNIX_UI_HAVE_FILE_PORTAL
+#ifdef OBSUNIX_UI_HAVE_PORTALS
   folder_portal_.reset();
   recovery_portal_.reset();
   image_portal_.reset();

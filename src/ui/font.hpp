@@ -1,8 +1,7 @@
 #pragma once
 
-// FreeType glyph source shared by every renderer, found through fontconfig so
-// the desktop's configured font (JetBrainsMono Nerd Font on this system) is
-// used and a Flatpak runtime falls back to whatever it ships.
+// FreeType glyph source shared by both renderers. Fontconfig resolves the
+// requested family against fonts available inside the sandbox.
 
 #include <cstdint>
 #include <memory>

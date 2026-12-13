@@ -3,6 +3,7 @@
 #include <set>
 
 #include "ui_fixture.hpp"
+#include "theme.hpp"
 
 using namespace obsunix;
 using namespace obsunix::ui;
@@ -155,12 +156,57 @@ OBSUNIX_TEST(each_canvas_shows_its_own_picture) {
   CHECK(std::abs(rig.frame.vertical_preview.w / rig.frame.vertical_preview.h - 9.0f / 16.0f) < 0.02f);
 }
 
+OBSUNIX_TEST(desktop_accents_are_rounded_and_unset_values_fall_back_to_orange) {
+  CHECK(theme::desktop_accent(0.9294117689, 0.3568627536, 0.0) == rgb(0xed5b00));
+  CHECK(theme::desktop_accent(0.0, 0.5, 1.0) == rgb(0x0080ff));
+  CHECK(theme::desktop_accent(-1, -1, -1) == rgb(0xff7800));
+  CHECK(theme::desktop_accent(0.3, 0.1, 1.2) == theme::kDefault.accent);
+}
+
+OBSUNIX_TEST(accent_controls_remain_legible_on_light_and_dark_surfaces) {
+  for (bool light : {false, true}) {
+    for (auto accent : {rgb(0), rgb(0xffffff), rgb(0x767676), rgb(0xff7800), rgb(0x0033aa)}) {
+      const auto colors = theme::palette(light, accent);
+      CHECK(colors.accent == accent);
+      CHECK(theme::contrast(colors.on_accent, accent) >= 4.5);
+      CHECK(theme::contrast(colors.on_accent, colors.accent_hover) >= 4.5);
+      CHECK(theme::contrast(colors.accent_text, colors.selection) >= 4.5);
+      CHECK(theme::contrast(colors.focus, colors.surface) >= 3.0);
+      CHECK(colors.surface != colors.selection);
+    }
+  }
+}
+
+OBSUNIX_TEST(appearance_changes_repaint_the_studio_without_moving_controls) {
+  StudioRig rig;
+  const auto view = rig.ctl.view();
+  const auto colors = theme::palette(true, rgb(0x008855));
+  const auto frame = build_frame({view, rig.window, rig.scale, rig.metrics, {}, {}, false, false, false, colors});
+  REQUIRE(!frame.ops.empty());
+  CHECK(std::get<FillRect>(frame.ops.front()).fill == colors.window);
+  CHECK(colors.window != theme::kDefault.window);
+  const auto contains_fill = [&](Color color) {
+    return std::any_of(frame.ops.begin(), frame.ops.end(), [color](const DrawOp& op) {
+      const auto* rect = std::get_if<FillRect>(&op);
+      return rect && rect->fill == color;
+    });
+  };
+  CHECK(contains_fill(colors.accent));
+  CHECK(contains_fill(colors.selection));
+  CHECK(!contains_fill(theme::kDefault.accent));
+  REQUIRE_EQ(frame.hits.size(), rig.frame.hits.size());
+  for (std::size_t i = 0; i < frame.hits.size(); ++i) {
+    CHECK(frame.hits[i].id == rig.frame.hits[i].id);
+    CHECK(frame.hits[i].rect == rig.frame.hits[i].rect);
+  }
+}
+
 OBSUNIX_TEST(the_focused_control_gets_a_visible_ring) {
   StudioRig rig;
   const auto rings = [](const Frame& f) {
     int n = 0;
     for (const auto& op : f.ops) {
-      if (const auto* s = std::get_if<StrokeRect>(&op)) n += s->color == Color{255, 120, 0, 255} && s->width == 2;
+      if (const auto* s = std::get_if<StrokeRect>(&op)) n += s->color == theme::kDefault.focus && s->width == 2;
     }
     return n;
   };
@@ -269,4 +315,207 @@ OBSUNIX_TEST(hit_ids_in_a_frame_are_unique) {
   for (const auto& h : rig.frame.hits) {
     CHECK(seen.insert({static_cast<int>(h.id.action), h.id.arg}).second);
   }
+}
+
+OBSUNIX_TEST(the_toolbar_and_five_panels_leave_both_previews_aligned_and_stable) {
+  for (Size size : {kMinWindow, Size{961, 1040}, Size{1280, 800}, Size{1920, 1080}}) {
+    StudioRig rig;
+    busy(rig);
+    const auto frame = frame_for(rig, size, 1.5f);
+    CHECK(frame.preview.y == frame.vertical_preview.y);
+    CHECK(frame.preview.h == frame.vertical_preview.h);
+    CHECK(frame.preview.right() < frame.vertical_preview.x);
+    CHECK(frame.preview.w > size.w * 0.45f);
+    const auto vertical = control(Action::EditCanvas, CanvasId::Vertical);
+    CHECK(rig.rect_of(vertical).bottom() < frame.preview.y);
+    float right = 0;
+    for (const auto id : {control(Action::NewScene), control(Action::ChooseSource, SourceSlot::Screen),
+                          control(Action::MicGain), control(Action::AddDestination),
+                          control(Action::ToggleBroadcast)}) {
+      REQUIRE(rig.has_hit(id));
+      const auto& box = rig.rect_of(id);
+      CHECK(box.y > frame.preview.bottom());
+      CHECK(box.x > right);
+      right = box.right();
+    }
+    rig.click(vertical);
+    CHECK(rig.ctl.view().layers.canvas == CanvasId::Vertical);
+    CHECK(rig.frame.preview == frame.preview);
+    CHECK(rig.frame.vertical_preview == frame.vertical_preview);
+  }
+}
+
+OBSUNIX_TEST(compact_destination_hints_show_only_the_public_target) {
+  StudioRig rig;
+  rig.window = kMinWindow;
+  rig.core.submit(AddDestination{"My feed", "rtmps://example.test/live/private-path?token=hidden",
+                                 "private-key", CanvasId::Vertical});
+  rig.pump();
+  REQUIRE_EQ(rig.ctl.snapshot().destinations.size(), 1u);
+  const auto id = control(Action::ToggleDestination, rig.ctl.snapshot().destinations.front().id);
+  rig.focus_on(id);
+  const auto check_hint = [&] {
+    const auto text = all_text(rig.frame);
+    CHECK(text.find("9:16 · example.test") != std::string::npos);
+    CHECK(text.find("private-path") == std::string::npos);
+    CHECK(text.find("private-key") == std::string::npos);
+    CHECK(text.find("token=hidden") == std::string::npos);
+  };
+  check_hint();
+  rig.key(Key::Tab);
+  const auto box = rig.rect_of(id);
+  rig.ctl.pointer_motion(box.x + 1, box.y + 1);
+  rig.redraw();
+  check_hint();
+}
+
+OBSUNIX_TEST(compact_controls_fit_the_folder_picker_recovery_and_open_folder) {
+  StudioHooks hooks;
+  hooks.typed_location = false;
+  hooks.choose_recording_folder = [] {};
+  hooks.recover_recording = [](const auto&) {};
+  hooks.open_folder = [](const auto&) {};
+  StudioRig rig(std::move(hooks));
+  rig.window = kMinWindow;
+  rig.core.submit(SetRecordingLocation{"/videos"});
+  rig.pump();
+  rig.click(control(Action::RecoverRecording));
+  rig.ctl.recovery_finished("/videos/recovered.mkv");
+  rig.redraw();
+  for (const auto id : {control(Action::RecoverRecording), control(Action::ChooseRecordingFolder),
+                        control(Action::OpenFolder)}) {
+    REQUIRE(rig.has_hit(id));
+    const auto& box = rig.rect_of(id);
+    CHECK(box.within({0, 0, rig.window.w, rig.window.h}));
+    for (const auto& h : rig.frame.hits) {
+      if (h.id != id) CHECK(!box.intersects(h.rect));
+    }
+  }
+  CHECK(all_text(rig.frame).find("/videos/recovered.mkv") != std::string::npos);
+}
+
+OBSUNIX_TEST(every_panel_combination_fits_and_hidden_controls_leave_the_tab_order) {
+  StudioRig rig;
+  auto view = rig.ctl.view();
+  for (const Size size : {kMinWindow, Size{1131, 720}, Size{1920, 1080}}) {
+    for (unsigned mask = 0; mask < (1u << PanelCount); ++mask) {
+      auto& dock = view.workspace.dock;
+      for (std::size_t i = 0; i < PanelCount; ++i) dock.visible[i] = mask & (1u << i);
+      dock.preferred_height = mask % 2 ? 9999 : 0;
+      const auto frame = build_frame({view, size, 1, rig.metrics, {}, {}});
+      CHECK(frame.preview.h >= 150);
+      const auto order = focus_order(view);
+      for (const auto& id : order) {
+        CHECK(std::any_of(frame.hits.begin(), frame.hits.end(),
+                          [&](const Hit& hit) { return hit.id == id; }));
+      }
+      for (std::size_t i = 0; i < frame.hits.size(); ++i) {
+        const Hit& hit = frame.hits[i];
+        CHECK(hit.rect.within({0, 0, size.w, size.h}));
+        CHECK(std::find(order.begin(), order.end(), hit.id) != order.end());
+        for (std::size_t j = i + 1; j < frame.hits.size(); ++j) {
+          CHECK(!hit.rect.intersects(frame.hits[j].rect));
+        }
+      }
+    }
+  }
+}
+
+OBSUNIX_TEST(dock_resizing_cancellation_visibility_and_reset_are_local) {
+  StudioRig rig;
+  const auto split = control(Action::ResizePanel, Sources);
+  const auto top = control(Action::ResizeDock);
+  const Rect original = rig.rect_of(split);
+  const Rect edge = rig.rect_of(top);
+  rig.ctl.pointer_press(original.x + 2, original.y + 2);
+  rig.ctl.pointer_motion(original.x + 42, original.y + 2);
+  rig.redraw();
+  CHECK(std::abs(rig.rect_of(split).x - original.x - 40) <= 1);
+  CHECK(rig.ctl.cursor() == CursorShape::ResizeWidth);
+  rig.key(Key::Escape);
+  rig.ctl.pointer_release(original.x + 42, original.y + 2);
+  rig.redraw();
+  CHECK(rig.rect_of(split) == original);
+  rig.focus_on(split);
+  rig.key(Key::Right);
+  CHECK(rig.rect_of(split).x > original.x);
+  rig.ctl.pointer_press(125, edge.y + 2);
+  rig.ctl.pointer_release(125, edge.y - 38);
+  rig.redraw();
+  CHECK(rig.rect_of(top).y == edge.y - 40);
+  rig.click(control(Action::Panels));
+  for (std::size_t i = 0; i < PanelCount; ++i) {
+    rig.click(control(Action::TogglePanel, static_cast<std::int64_t>(i)));
+  }
+  rig.key(Key::Escape);
+  CHECK(!rig.has_hit(top));
+  CHECK(!rig.has_hit(control(Action::MicGain)));
+  rig.click(control(Action::Panels));
+  rig.click(control(Action::ResetPanels));
+  rig.click(control(Action::Panels));
+  CHECK(rig.has_hit(control(Action::MicGain)));
+  CHECK(rig.rect_of(top) == edge);
+  CHECK(rig.rect_of(split) == original);
+  CHECK(rig.sent.empty());
+}
+
+OBSUNIX_TEST(fullscreen_shows_only_the_selected_canvas_and_never_edits_it) {
+  StudioRig rig;
+  busy(rig);
+  rig.preview_present = rig.vertical_present = true;
+  rig.redraw();
+  rig.sent.clear();
+  for (const auto c : kAllCanvases) {
+    rig.click(control(Action::EditCanvas, c));
+    const auto before = rig.frame.preview;
+    rig.key(Key::F11);
+    REQUIRE(rig.ctl.fullscreen());
+    REQUIRE_EQ(rig.frame.hits.size(), 1u);
+    CHECK(rig.has_hit(control(Action::Fullscreen)));
+    CHECK(focus_order(rig.ctl.view()).size() == 1);
+    int pictures = 0;
+    for (const auto& op : rig.frame.ops) {
+      if (const auto* surface = std::get_if<PreviewSurface>(&op)) {
+        ++pictures;
+        CHECK(surface->source == static_cast<int>(canvas_index(c)));
+        CHECK(surface->box.within({0, 0, rig.window.w, rig.window.h}));
+        CHECK(surface->box.w == rig.window.w || surface->box.h == rig.window.h);
+      } else {
+        CHECK(std::holds_alternative<FillRect>(op));
+      }
+    }
+    CHECK_EQ(pictures, 1);
+    rig.key(Key::Left);
+    rig.key(Key::Escape);
+    CHECK(!rig.ctl.fullscreen());
+    CHECK(rig.frame.preview == before);
+    rig.click(control(Action::Fullscreen));
+    CHECK(rig.ctl.fullscreen());
+    rig.click(control(Action::Fullscreen));
+    CHECK(!rig.ctl.fullscreen());
+  }
+  CHECK(rig.sent.empty());
+  rig.key(Key::F11);
+  CHECK(!rig.ctl.request_close());
+  rig.redraw();
+  CHECK(!rig.ctl.fullscreen());
+  CHECK(rig.has_hit(control(Action::KeepOpen)));
+}
+
+OBSUNIX_TEST(tooltips_wrap_inside_the_window_without_changing_the_hit_list) {
+  StudioRig rig;
+  const auto view = rig.ctl.view();
+  const auto id = control(Action::Fullscreen);
+  const auto normal = build_frame({view, kMinWindow, 1, rig.metrics, {}, id});
+  const auto hover = build_frame({view, kMinWindow, 1, rig.metrics, {}, id, false, false, true});
+  REQUIRE_EQ(normal.hits.size(), hover.hits.size());
+  REQUIRE(hover.ops.size() > normal.ops.size());
+  for (std::size_t i = 0; i < normal.hits.size(); ++i) {
+    CHECK(normal.hits[i].id == hover.hits[i].id);
+    CHECK(normal.hits[i].rect == hover.hits[i].rect);
+  }
+  const auto* label = std::get_if<Text>(&hover.ops.back());
+  REQUIRE(label);
+  CHECK(label->text.find("F11") != std::string::npos);
+  CHECK(label->box.within({0, 0, kMinWindow.w, kMinWindow.h}));
 }

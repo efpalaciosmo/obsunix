@@ -150,14 +150,15 @@ OBSUNIX_TEST(the_studio_paints_real_text_and_the_accent_color) {
   const auto without_text = render(frame.ops, {1280, 800}, 1.0f, nullptr, nullptr);
   CHECK(with_text.rgba != without_text.rgba);  // text actually drew pixels
 
-  // The active scene is accent colored; the window is dark.
-  CHECK(same_rgb(with_text.pixel(2, 2), theme::kWindow));
+  // The toolbar, preview background and active scene indicator use the studio palette.
+  CHECK(same_rgb(with_text.pixel(2, 2), theme::kDefault.bar));
+  CHECK(same_rgb(with_text.pixel(2, 100), theme::kDefault.window));
   bool accent = false;
   for (const auto& h : frame.hits) {
     if (h.id.action == Action::SelectScene) {
-      accent = same_rgb(with_text.pixel(static_cast<int>(h.rect.x) + 4,
+      accent = same_rgb(with_text.pixel(static_cast<int>(h.rect.x) + 11,
                                         static_cast<int>(h.rect.y + h.rect.h / 2)),
-                        theme::kAccent);
+                        theme::kDefault.accent);
     }
   }
   CHECK(accent);

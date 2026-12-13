@@ -294,3 +294,21 @@ OBSUNIX_TEST(text_helpers_respect_code_points) {
   CHECK_EQ(utf8_decode(s, i), char32_t{0x20AC});
   CHECK_EQ(utf8_prev(s, s.size()), 3u);
 }
+
+OBSUNIX_TEST(service_icons_follow_the_ingest_host_independently_of_display_names) {
+  Snapshot snap = active_screen(ShareKind::Display);
+  snap.destinations.push_back(destination(1, "YouTube", StreamPhase::Idle));
+  const auto icon = [&](const char* url) {
+    snap.destinations.front().destination.endpoint = url;
+    return build_view(snap, {}).broadcast.rows.front().service;
+  };
+  CHECK(icon(kStreamServices[1].endpoint) == ServiceIcon::YouTube);
+  CHECK(icon(kStreamServices[2].endpoint) == ServiceIcon::Twitch);
+  CHECK(icon(kStreamServices[3].endpoint) == ServiceIcon::Facebook);
+  CHECK(icon("rtmps://test.TikTok.com:443/live") == ServiceIcon::TikTok);
+  CHECK(icon("rtmps://test.kick.com/app") == ServiceIcon::Kick);
+  CHECK(icon("rtmps://test.instagram.com/app") == ServiceIcon::Instagram);
+  CHECK(icon("rtmps://notyoutube.com/app") == ServiceIcon::Custom);
+  CHECK(icon("rtmps://youtube.com.example/app") == ServiceIcon::Custom);
+  CHECK(icon("rtmps://example.test/youtube.com") == ServiceIcon::Custom);
+}

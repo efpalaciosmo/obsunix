@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 
@@ -56,6 +57,7 @@ SourceRow build_source_row(const SourceState& s, const LocalUi& ui) {
       if (screen) {
         const bool window = s.descriptor && s.descriptor->share_kind == ShareKind::Window;
         const bool display = s.descriptor && s.descriptor->share_kind == ShareKind::Display;
+        if (display || window) row.title = display ? "Display" : "Window";
         row.status = {display ? "Sharing a display" : window ? "Sharing a window" : "Sharing",
                       Tone::Good};
       } else {
@@ -151,12 +153,12 @@ string empty_title_for(const Snapshot& snap, bool wants_screen, bool wants_camer
 }
 
 string empty_detail_for(const string& title) {
-  if (title == "Both layers are hidden") return "Show a layer under Layers.";
+  if (title == "Both layers are hidden") return "Show a layer under Sources.";
   if (title == "Screen sharing ended") return "Choose a display or window under Sources.";
   if (title == "Camera disconnected") return "Choose a camera under Sources.";
   if (title == "Waiting for your selection") return "Pick it in the desktop dialog.";
   if (title == "No camera in the scene") return "Choose a camera under Sources.";
-  return "Share a display or window under Sources.";
+  return "Share a screen or window in Sources.";
 }
 
 void build_canvases(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
@@ -276,7 +278,7 @@ void build_overlays(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
          {"Edit", true, false, false, Tone::Neutral}});
   }
   panel.anchor = panel.rows.empty() ? 0 : std::min(ui.overlay_anchor, panel.rows.size() - 1);
-  panel.empty_text = "Text or a logo on top of the picture.";
+  panel.empty_text = "Add text or a logo to your scene.";
   const Scene* scene = snap.scene.active_scene();
   const bool room = scene && scene->overlays.size() < kMaxOverlays;
   panel.add_text = {"+ Text", room, ui.pending.overlay_list, false, Tone::Neutral};
@@ -428,7 +430,7 @@ void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   }
   if (!recording_busy(r.phase)) {
     if (!scene_visibility(snap).any()) {
-      o.hint = "Needs an available video source";
+      o.hint = "Select a video source first";
     } else if (ui.location.text.empty() && r.location.empty()) {
       o.hint = ui.can_choose_recording_folder ? "Choose a folder to save into" : "Enter a folder to save into";
     }
@@ -464,6 +466,23 @@ void build_recording(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   o.open_folder = {"Open folder", true, false, false, Tone::Neutral};
 }
 
+// Use the public host, never a user-provided name or URL path, to choose a mark.
+ServiceIcon service_icon(string host) {
+  if (const auto colon = host.find(':'); colon != string::npos) host.resize(colon);
+  std::transform(host.begin(), host.end(), host.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  const auto matches = [&](const string& domain) {
+    return host == domain || host.ends_with("." + domain);
+  };
+  if (matches("youtube.com")) return ServiceIcon::YouTube;
+  if (matches("twitch.tv") || matches("global-contribute.live-video.net")) return ServiceIcon::Twitch;
+  if (matches("facebook.com")) return ServiceIcon::Facebook;
+  if (matches("tiktok.com") || matches("tiktokcdn.com")) return ServiceIcon::TikTok;
+  if (matches("kick.com")) return ServiceIcon::Kick;
+  if (matches("instagram.com")) return ServiceIcon::Instagram;
+  return ServiceIcon::Custom;
+}
+
 DestinationRow build_destination_row(const Snapshot& snap, const DestinationState& d,
                                      const LocalUi& ui) {
   DestinationRow row;
@@ -472,9 +491,10 @@ DestinationRow build_destination_row(const Snapshot& snap, const DestinationStat
   const bool pending = contains(ui.pending.destinations, d.id.value);
   switch (d.phase) {
     case StreamPhase::Idle:
-      row.status = !d.enabled         ? Badge{"Off", Tone::Neutral}
-                   : snap.broadcasting ? Badge{"Waiting\xE2\x80\xA6", Tone::Warn}
-                                       : Badge{"Ready", Tone::Neutral};
+      if (!d.enabled) row.status = {"Off", Tone::Neutral};
+      else if (!d.destination.key_set) row.status = {"No key", Tone::Warn};
+      else if (snap.broadcasting) row.status = {"Waiting…", Tone::Warn};
+      else row.status = {"Ready", Tone::Neutral};
       break;
     case StreamPhase::Connecting: row.status = {"Connecting\xE2\x80\xA6", Tone::Warn}; break;
     case StreamPhase::Live:
@@ -495,8 +515,11 @@ DestinationRow build_destination_row(const Snapshot& snap, const DestinationStat
       row.detail_tone = Tone::Bad;
       break;
   }
+  row.canvas = d.canvas;
+  const auto server = public_endpoint(d.destination.endpoint);
+  row.service = service_icon(server);
   row.target = string(d.canvas == CanvasId::Horizontal ? "16:9" : "9:16") + " \xC2\xB7 " +
-               public_endpoint(d.destination.endpoint);
+               server;
   if (!d.destination.key_set) row.target += " \xC2\xB7 no key";
   row.toggle = {d.enabled ? "On" : "Off", true, pending, d.enabled,
                 d.enabled ? Tone::Accent : Tone::Neutral};
@@ -533,7 +556,7 @@ void build_broadcast(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
   auto& b = v.broadcast;
   for (const auto& d : snap.destinations) b.rows.push_back(build_destination_row(snap, d, ui));
   b.anchor = b.rows.empty() ? 0 : std::min(ui.destination_anchor, b.rows.size() - 1);
-  b.empty_text = "Add the services you stream to. Each one connects on its own.";
+  b.empty_text = "Connect a platform or a custom RTMP server.";
   b.add = {"Add destination", true, ui.pending.destination_add, false, Tone::Neutral};
 
   const auto n = count_destinations(snap);
@@ -564,7 +587,7 @@ void build_broadcast(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
                             [&](const DestinationState& d) {
                               return d.enabled && scene_visibility(snap, d.canvas).any();
                             })) {
-      b.hint = "Needs an available video source";
+      b.hint = "Select a video source first";
     } else if (const auto* youtube = youtube_destination(snap);
                youtube && youtube->enabled && youtube_signed_in(ui)) {
       const auto who = ui.accounts->account(Platform::YouTube).visibility;
@@ -645,9 +668,8 @@ void build_session(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
     if (!live && !rec && !transitioning) tone = Tone::Bad;
   }
   v.session = {text, tone};
-  if (const Scene* scene = snap.scene.active_scene()) v.session_detail = "Scene: " + scene->name;
   if (ui.preview_drops > 0) {
-    v.session_detail += "  \xE2\x80\xA2  Preview skipped " + std::to_string(ui.preview_drops) + " frames";
+    v.session_detail = "Preview skipped " + std::to_string(ui.preview_drops) + " frames";
   }
   v.usage = usage_line(ui.usage);
 }
@@ -1113,6 +1135,7 @@ std::string default_destination_name(const Snapshot& snap) {
 
 StudioView build_view(const Snapshot& snap, const LocalUi& ui) {
   StudioView v;
+  v.workspace = ui.workspace;
   build_scenes(snap, ui, v);
   build_canvases(snap, ui, v);
   build_layer_panel(ui, v);
@@ -1231,74 +1254,97 @@ std::vector<ControlId> focus_order(const StudioView& v) {
     return order;
   }
 
-  // Left column: scenes, overlays, then layers.
+  if (v.workspace.fullscreen) return {control(Action::Fullscreen)};
+  if (v.workspace.panels_open) {
+    for (std::size_t i = 0; i < PanelCount; ++i) {
+      add(control(Action::TogglePanel, static_cast<std::int64_t>(i)));
+    }
+    add(control(Action::ResetPanels));
+    add(control(Action::Panels));
+    return order;
+  }
+
+  // Follow the toolbar, previews, then each dock panel from left to right.
+  for (const auto& l : v.layouts) add(control(Action::SetLayout, l.layout));
+  for (const CanvasId c : kAllCanvases) add(control(Action::EditCanvas, c));
   add(control(Action::UndoScene), v.scenes.undo.enabled);
   add(control(Action::RedoScene), v.scenes.redo.enabled);
-  for (const auto& row : v.scenes.rows) add(control(Action::SelectScene, row.id));
-  add(control(Action::NewScene), v.scenes.create.enabled);
-  add(control(Action::DuplicateScene), v.scenes.duplicate.enabled);
-  add(control(Action::RenameScene), v.scenes.rename.enabled);
-  add(control(Action::RemoveScene), v.scenes.remove.enabled);
-  for (const auto& row : v.overlays.rows) {
-    add(control(Action::ToggleOverlay, row.id));
-    add(control(Action::SelectOverlay, row.id));
-    add(control(Action::EditOverlay, row.id));
-  }
-  add(control(Action::AddTextOverlay), v.overlays.add_text.enabled);
-  add(control(Action::AddImageOverlay), v.overlays.add_image.enabled);
-  for (const CanvasId c : kAllCanvases) add(control(Action::EditCanvas, c));
-  for (const auto& row : v.layers.rows) {
-    add(control(Action::ToggleLayer, row.slot));
-    add(control(Action::SelectLayer, row.slot));
-    add(control(Action::SwapLayers, row.slot));
-  }
-  add(control(Action::FillLayer), v.layers.fill.enabled);
-
-  // Center: presets, the canvases, sources and audio.
-  for (const auto& l : v.layouts) add(control(Action::SetLayout, l.layout));
+  add(control(Action::Fullscreen));
+  add(control(Action::Panels));
+  add(control(Action::OpenVideo));
   for (const CanvasId c : kAllCanvases) add(control(Action::Canvas, c));
+  add(control(Action::DismissNotice), v.notice.has_value());
+
   const auto add_source = [&](const SourceRow& r) {
     add(control(Action::ChooseSource, r.slot));
     add(control(Action::RemoveSource, r.slot), r.remove.enabled);
   };
-  add_source(v.screen);
-  add_source(v.camera);
-  add_source(v.mic.device);
-  add(control(Action::MicGain));
-  add(control(Action::ToggleMute));
-  const auto& system = v.system_audio.device;
-  add(control(Action::ChooseSource, SourceSlot::SystemAudio));
-  add(control(Action::SystemGain), system.active);
-  add(control(Action::ToggleSystemMute), system.active);
-  add(control(Action::RemoveSource, SourceSlot::SystemAudio), system.remove.enabled);
-
-  // Right column: video, recording, then the broadcast.
-  add(control(Action::OpenVideo));
-  add(control(Action::EditLocation), v.location.enabled);
-  add(control(Action::ChooseRecordingFolder),
-      v.recording.choose_folder && v.recording.choose_folder->enabled);
-  add(control(Action::ToggleRecording), v.recording.action.enabled);
-  add(control(Action::RecoverRecording), v.recording.recover && v.recording.recover->enabled);
-  add(control(Action::OpenFolder), v.recording.show_open_folder);
-  if (v.chat) {
-    add(control(Action::BroadcastTab, std::int64_t{0}));
-    add(control(Action::BroadcastTab, std::int64_t{1}));
+  const Dock& dock = v.workspace.dock;
+  if (dock.next(0) < PanelCount) add(control(Action::ResizeDock));
+  if (dock.visible[Scenes]) {
+    add(control(Action::NewScene), v.scenes.create.enabled);
+    add(control(Action::DuplicateScene), v.scenes.duplicate.enabled);
+    add(control(Action::RenameScene), v.scenes.rename.enabled);
+    add(control(Action::RemoveScene), v.scenes.remove.enabled);
+    for (const auto& row : v.scenes.rows) add(control(Action::SelectScene, row.id));
+    add(control(Action::ResizePanel, Scenes), dock.next(Scenes + 1) < PanelCount);
   }
-  if (v.chat && v.chat->open) {
-    for (const auto& row : v.chat->accounts) {
-      add(control(Action::ToggleChat, row.platform), row.toggle.enabled);
+  if (dock.visible[Sources]) {
+    add(control(Action::FillLayer), v.layers.fill.enabled);
+    for (const auto& row : v.layers.rows) {
+      add(control(Action::SelectLayer, row.slot));
+      add(control(Action::SwapLayers, row.slot));
+      add(control(Action::ToggleLayer, row.slot));
+      add_source(row.slot == SourceSlot::Screen ? v.screen : v.camera);
     }
-    add(control(Action::OpenAccounts));
-  } else {
-    for (const auto& row : v.broadcast.rows) {
-      add(control(Action::ToggleDestination, row.id));
-      add(control(Action::RetryDestination, row.id), row.retry && row.retry->enabled);
-      add(control(Action::EditDestination, row.id), row.edit.enabled);
+    add(control(Action::AddTextOverlay), v.overlays.add_text.enabled);
+    add(control(Action::AddImageOverlay), v.overlays.add_image.enabled);
+    for (const auto& row : v.overlays.rows) {
+      add(control(Action::ToggleOverlay, row.id));
+      add(control(Action::SelectOverlay, row.id));
+      add(control(Action::EditOverlay, row.id));
     }
-    add(control(Action::AddDestination));
+    add(control(Action::ResizePanel, Sources), dock.next(Sources + 1) < PanelCount);
   }
-  add(control(Action::ToggleBroadcast), v.broadcast.action.enabled);
-  add(control(Action::DismissNotice), v.notice.has_value());
+  if (dock.visible[Mixer]) {
+    add_source(v.mic.device);
+    add(control(Action::ToggleMute));
+    add(control(Action::MicGain));
+    const auto& system = v.system_audio.device;
+    add_source(system);
+    add(control(Action::ToggleSystemMute), system.active);
+    add(control(Action::SystemGain), system.active);
+    add(control(Action::ResizePanel, Mixer), dock.next(Mixer + 1) < PanelCount);
+  }
+  if (dock.visible[Destinations]) {
+    if (v.chat) {
+      add(control(Action::BroadcastTab, std::int64_t{0}));
+      add(control(Action::BroadcastTab, std::int64_t{1}));
+    }
+    if (v.chat && v.chat->open) {
+      for (const auto& row : v.chat->accounts) {
+        add(control(Action::ToggleChat, row.platform), row.toggle.enabled);
+      }
+      add(control(Action::OpenAccounts));
+    } else {
+      add(control(Action::AddDestination));
+      for (const auto& row : v.broadcast.rows) {
+        add(control(Action::EditDestination, row.id), row.edit.enabled);
+        add(control(Action::ToggleDestination, row.id));
+        add(control(Action::RetryDestination, row.id), row.retry && row.retry->enabled);
+      }
+    }
+    add(control(Action::ResizePanel, Destinations), dock.next(Destinations + 1) < PanelCount);
+  }
+  if (dock.visible[Controls]) {
+    add(control(Action::ToggleBroadcast), v.broadcast.action.enabled);
+    add(control(Action::ToggleRecording), v.recording.action.enabled);
+    add(control(Action::EditLocation), v.location.enabled);
+    add(control(Action::ChooseRecordingFolder),
+        v.recording.choose_folder && v.recording.choose_folder->enabled);
+    add(control(Action::RecoverRecording), v.recording.recover && v.recording.recover->enabled);
+    add(control(Action::OpenFolder), v.recording.show_open_folder);
+  }
   return order;
 }
 

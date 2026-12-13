@@ -2,7 +2,7 @@
 // encoding, or output backends.
 //
 //   obsunix-studio-demo --list
-//   obsunix-studio-demo --dump DIR [--scale N] [--size WxH] [--only NAME]   PNG per state
+//   obsunix-studio-demo --dump DIR [--scale N] [--size WxH] [--only NAME] [--theme dark|light|desktop]   PNG per state
 //   obsunix-studio-demo --window [--deny-screen]               interactive (Wayland)
 
 #include <cstdio>
@@ -14,6 +14,9 @@
 #include <vector>
 
 #include "rig.hpp"
+#ifdef OBSUNIX_UI_HAVE_PORTALS
+#include "appearance_portal.hpp"
+#endif
 
 #if OBSUNIX_UI_WAYLAND
 namespace obsunix::ui::demo {
@@ -159,6 +162,31 @@ std::vector<Scenario> scenarios() {
          r.ctl.poll_accounts();
          r.click(control(Action::BroadcastTab, std::int64_t{1}));
          r.click(control(Action::OpenAccounts));
+       }},
+      {"panels", "toggle panels and reset the workspace",
+       [](Rig& r) {
+         base_scene(r);
+         r.feed_preview(1.0);
+         r.click(control(Action::Panels));
+         r.click(control(Action::TogglePanel, Mixer));
+       }},
+      {"fullscreen", "only the vertical program picture",
+       [](Rig& r) {
+         base_scene(r);
+         two_scenes(r);
+         r.feed_preview(1.5);
+         r.click(control(Action::EditCanvas, CanvasId::Vertical));
+         r.click(control(Action::Fullscreen));
+       }},
+      {"platforms", "destination icons and canvas indicators with fake outputs",
+       [](Rig& r) {
+         base_scene(r);
+         two_scenes(r);
+         r.feed_preview(1.0);
+         for (std::size_t i = 1; i < kStreamServices.size(); ++i) {
+           r.add_destination(kStreamServices[i].name, kStreamServices[i].endpoint);
+         }
+         r.add_destination("TikTok", "rtmps://demo.tiktok.com/live", CanvasId::Vertical);
        }},
       {"vertical-editing", "editing the vertical canvas, camera selected",
        [](Rig& r) {
@@ -361,7 +389,7 @@ namespace {
 int usage() {
   std::fprintf(stderr,
                "usage: obsunix-studio-demo --list\n"
-               "       obsunix-studio-demo --dump DIR [--scale N] [--size WxH] [--only NAME]\n"
+               "       obsunix-studio-demo --dump DIR [--scale N] [--size WxH] [--only NAME] [--theme dark|light|desktop]\n"
                "       obsunix-studio-demo --window [--deny-screen]\n"
                "       obsunix-studio-demo --gl-dump DIR [--scale N] [--only NAME]   offscreen GLES check\n");
   return 2;
@@ -370,7 +398,7 @@ int usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string dump_dir, only, gl_dir;
+  std::string dump_dir, only, gl_dir, appearance;
   float scale = 1.0f;
   Size size{1280, 800};
   bool list = false, window = false, deny_screen = false;
@@ -388,22 +416,39 @@ int main(int argc, char** argv) {
       size.h = *rest == 'x' ? std::strtof(rest + 1, nullptr) : 0;
       if (size.w < 1 || size.h < 1) return usage();
     }
+    else if (a == "--theme" && i + 1 < argc) appearance = argv[++i];
     else if (a == "--only" && i + 1 < argc) only = argv[++i];
     else return usage();
   }
 
+  if (!appearance.empty() && dump_dir.empty()) return usage();
   if (list) {
     for (const auto& s : scenarios()) std::printf("%-20s %s\n", s.name, s.what);
     return 0;
   }
 
   if (!dump_dir.empty()) {
+    auto colors = theme::kDefault;
+    if (appearance == "desktop") {
+#ifdef OBSUNIX_UI_HAVE_PORTALS
+      colors = AppearancePortal().poll();
+      std::printf("Desktop accent #%02x%02x%02x\n", colors.accent.r, colors.accent.g, colors.accent.b);
+#else
+      std::fprintf(stderr, "this build has no desktop settings portal support\n");
+      return 1;
+#endif
+    } else if (appearance == "light") {
+      colors = theme::palette(true);
+    } else if (!appearance.empty() && appearance != "dark") {
+      return usage();
+    }
     std::filesystem::create_directories(dump_dir);
     int written = 0;
     for (const auto& s : scenarios()) {
       if (!only.empty() && only != s.name) continue;
       Rig rig;
       if (!rig.font) std::fprintf(stderr, "warning: no font found; text will be missing\n");
+      rig.palette = colors;
       rig.scale = scale;
       rig.size = size;
       s.setup(rig);

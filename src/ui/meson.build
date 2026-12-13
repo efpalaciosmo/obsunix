@@ -99,8 +99,8 @@ if ui_have_window
   ui_portal_args = []
   ui_gio = dependency('gio-2.0', required: false)
   if ui_gio.found()
-    ui_portal_sources += 'folder_portal.cpp'
-    ui_portal_args += '-DOBSUNIX_UI_HAVE_FILE_PORTAL'
+    ui_portal_sources += ['folder_portal.cpp', 'appearance_portal.cpp']
+    ui_portal_args += '-DOBSUNIX_UI_HAVE_PORTALS'
     ui_window_deps += [ui_gio, dependency('threads')]
   endif
 
@@ -140,7 +140,7 @@ if ui_have_text
   demo_args = []
   if ui_have_window
     demo_sources += ['demo/window.cpp', 'demo/gl_check.cpp']
-    demo_args += '-DOBSUNIX_UI_WAYLAND=1'
+    demo_args += ['-DOBSUNIX_UI_WAYLAND=1'] + ui_portal_args
   endif
   demo_deps = [obsunix_ui_dep, obsunix_fixtures_dep]
   # With the overlay rasterizer the demo's preview shows overlays as streamed.

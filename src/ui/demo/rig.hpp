@@ -17,6 +17,7 @@
 #include "obsunix/testing/fake_accounts.hpp"
 #include "obsunix/testing/fakes.hpp"
 #include "raster.hpp"
+#include "theme.hpp"
 #ifdef OBSUNIX_DEMO_OVERLAYS
 #include "obsunix/media/overlay_raster.hpp"
 #endif
@@ -155,6 +156,7 @@ struct Rig {
   std::unique_ptr<Font> font;
   Size size{1280, 800};
   float scale = 1.0f;
+  theme::Palette palette = theme::kDefault;
   Frame frame;
   std::optional<VideoFrame> preview;
   std::optional<VideoFrame> vertical;
@@ -169,7 +171,7 @@ struct Rig {
       : core(fakes.adapters(), fakes.clock),
         ctl([this](Command c) { return core.submit(std::move(c)); }, fakes.clock,
             with_accounts(std::move(hooks))),
-        font(Font::open(theme_font())) {
+        font(Font::open(theme::kFontFamily)) {
     core.subscribe(ctl);
     fakes.screen.available = {};
     fakes.camera.available = {device(SourceSlot::Camera, "cam:front", "Integrated Camera"),
@@ -181,7 +183,6 @@ struct Rig {
     pump();
   }
 
-  static const char* theme_font() { return "JetBrainsMono Nerd Font"; }
   const TextMetrics& metrics() const { return font ? static_cast<const TextMetrics&>(*font) : fixed; }
 
   static SourceDescriptor device(SourceSlot slot, std::string id, std::string label,
@@ -255,8 +256,8 @@ struct Rig {
   void layout() {
     const auto view = ctl.view();
     frame = build_frame({view, size, scale, metrics(), ctl.focus(), ctl.hover(), preview.has_value(),
-                         vertical.has_value()});
-    ctl.set_hits(frame.hits);
+                         vertical.has_value(), false, palette});
+    ctl.set_hits(frame.hits, size);
   }
 
   // Click a control of the frame as it stands.

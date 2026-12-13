@@ -37,7 +37,7 @@ namespace obsunix::ui {
 
 enum class Key : std::uint8_t {
   Other, Tab, Enter, Space, Escape, Left, Right, Up, Down, Home, End, Backspace, Delete,
-  Z, Y,
+  Z, Y, F11,
 };
 
 struct KeyEvent {
@@ -49,7 +49,7 @@ struct KeyEvent {
 
 // What the pointer should look like where it is.
 enum class CursorShape : std::uint8_t {
-  Default, Pointer, Text, Move, ResizeTopLeft, ResizeTopRight, ResizeBottomLeft, ResizeBottomRight,
+  Default, Pointer, Text, Move, ResizeWidth, ResizeHeight, ResizeTopLeft, ResizeTopRight, ResizeBottomLeft, ResizeBottomRight,
 };
 
 struct StudioHooks {
@@ -94,7 +94,7 @@ class StudioController final : public StateObserver {
   void settle();
 
   // ---- input ----
-  void set_hits(std::vector<Hit> hits);  // from the frame just drawn
+  void set_hits(std::vector<Hit> hits, Size window);  // from the frame just drawn
   void key_press(const KeyEvent& event);
   void text_input(std::string_view utf8);  // typed or pasted text
   void pointer_motion(float x, float y);
@@ -137,6 +137,8 @@ class StudioController final : public StateObserver {
   std::optional<ControlId> focus() const { return focus_; }
   std::optional<ControlId> hover() const { return hover_; }
   CursorShape cursor() const;
+  bool fullscreen() const { return ui_.workspace.fullscreen; }
+  void leave_fullscreen();
   bool take_dirty();
   bool wants_text_input() const;
   const std::vector<Hit>& hits() const { return hits_; }
@@ -230,6 +232,9 @@ class StudioController final : public StateObserver {
   LocalUi local() const;
   std::optional<Rect> rect_of(ControlId id) const;
   void mark() { dirty_ = true; }
+  void resize_panel(ControlId id, const Dock& origin, float delta);
+  void cancel_panel_drag();
+  void update_source_drag(float x, float y);
 
   SubmitFn submit_;
   const Clock& clock_;
@@ -246,6 +251,9 @@ class StudioController final : public StateObserver {
   std::uint64_t gesture_ = 0;
   std::optional<LayerEdit> sent_layer_;
   bool layer_in_flight_ = false;  // a SetLayer was submitted since the last settle()
+  Size window_;
+  float press_x_ = 0, press_y_ = 0;
+  std::optional<Dock> dock_origin_;
   float pointer_x_ = 0, pointer_y_ = 0;
   bool dragging_gain_ = false;
   float last_gain_sent_ = -1.0f;

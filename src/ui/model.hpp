@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 
+#include "dock.hpp"
 #include "draw.hpp"
 #include "obsunix/accounts.hpp"
 #include "obsunix/state.hpp"
@@ -26,6 +27,12 @@ enum class Tone : std::uint8_t { Neutral, Accent, Good, Warn, Bad };
 // destination id, or list index, as noted.
 enum class Action : std::uint8_t {
   None,
+  Fullscreen,
+  Panels,
+  TogglePanel,   // arg: panel index
+  ResetPanels,
+  ResizePanel,   // arg: panel to the left of the divider
+  ResizeDock,
   // scenes
   SelectScene,   // arg: SceneId
   UndoScene,
@@ -333,10 +340,14 @@ struct OutputView {
   bool show_open_folder = false;
 };
 
+enum class ServiceIcon { Custom, YouTube, Twitch, Facebook, TikTok, Kick, Instagram };
+
 struct DestinationRow {
+  ServiceIcon service = ServiceIcon::Custom;
   DestinationId id;
   std::string name;
   Badge status;
+  CanvasId canvas = CanvasId::Horizontal;
   std::string target;   // canvas and server; never the key
   std::string elapsed;  // time live
   std::string detail;   // failure or reconnection reason
@@ -474,7 +485,16 @@ struct DialogView {
   bool waiting = false;  // outputs are stopping; the app closes when they finish
 };
 
+struct Workspace {
+  Dock dock;
+  bool panels_open = false;
+  bool fullscreen = false;
+  std::optional<SourceSlot> dragging_source;
+  bool can_drop = false;
+};
+
 struct StudioView {
+  Workspace workspace;
   ScenesView scenes;
   std::array<CanvasView, 2> canvases;  // indexed by canvas_index()
   LayerPanelView layers;
@@ -490,7 +510,7 @@ struct StudioView {
   BroadcastView broadcast;
   std::optional<ChatView> chat;
   Badge session;               // overall status in the bottom bar
-  std::string session_detail;  // right side of the bottom bar
+  std::string session_detail;
   std::string usage;           // CPU, GPU and bitrate, at its far end
   std::optional<Notice> notice;
   // At most one of these is set; it takes all input.
@@ -504,7 +524,7 @@ struct StudioView {
   std::optional<DialogView> dialog;
 
   bool modal() const {
-    return menu || prompt || editor || overlay_editor || video_dialog || accounts_dialog ||
+    return workspace.panels_open || menu || prompt || editor || overlay_editor || video_dialog || accounts_dialog ||
            preflight || dialog;
   }
 };
@@ -597,6 +617,7 @@ struct UsageStats {
 };
 
 struct LocalUi {
+  Workspace workspace;
   PendingFlags pending;
   FieldState location;
   CanvasId canvas = CanvasId::Horizontal;  // being edited

@@ -26,6 +26,7 @@
 
 #include "controller.hpp"
 #include "draw.hpp"
+#include "theme.hpp"
 #include "obsunix/core.hpp"
 #include "obsunix/parent_window.hpp"
 #include "obsunix/preview.hpp"
@@ -36,7 +37,7 @@ struct StudioConfig {
   std::string title = "OBSUnix";
   std::string app_id = "org.obsunix.OBSUnix";  // desktop file id; P8 may change it
   Size initial_size{1280, 800};
-  std::string font_family = "JetBrainsMono Nerd Font";
+  std::string font_family = theme::kFontFamily;
   StudioHooks hooks;
   // Runs on the file chooser's worker with the selected file and save folder.
   std::function<std::expected<std::filesystem::path, std::string>(

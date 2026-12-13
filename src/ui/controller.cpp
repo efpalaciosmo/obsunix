@@ -76,6 +76,14 @@ void StudioController::follow_lists(const Snapshot& next) {
       if (next.scene.scenes[i].id == next.scene.active) ui_.scene_anchor = i;
     }
   }
+  if (pressed_ && pressed_->action == Action::SelectLayer) {
+    const auto* old = snapshot_.scene.active_scene();
+    const auto* now = next.scene.active_scene();
+    if (switched || !old || !now ||
+        old->canvas(ui_.canvas).layers[1].slot != now->canvas(ui_.canvas).layers[1].slot) {
+      cancel_panel_drag();
+    }
+  }
   if (switched) {
     cancel_drag();
     ui_.overlay.reset();
@@ -254,6 +262,9 @@ void StudioController::set_preview_drops(std::uint64_t drops) {
 bool StudioController::request_close() {
   if (snapshot_.outputs_idle()) return true;
   cancel_drag();
+  cancel_panel_drag();
+  ui_.workspace.panels_open = false;
+  leave_fullscreen();
   ui_.close_dialog = true;
   focus_ = control(Action::KeepOpen);
   mark();
@@ -814,6 +825,30 @@ void StudioController::activate(ControlId id) {
   };
   switch (id.action) {
     case Action::None: break;
+    case Action::Fullscreen:
+      if (fullscreen()) return leave_fullscreen();
+      if (drag_ || dragging_gain_ || pressed_) break;
+      ui_.workspace.fullscreen = true;
+      // Wayland can deliver more input before the next frame callback.
+      // Never route it to the controls from the previous mode.
+      hits_.clear();
+      hover_.reset();
+      set_focus(control(Action::Fullscreen));
+      break;
+    case Action::Panels:
+      ui_.workspace.panels_open = !ui_.workspace.panels_open;
+      set_focus(ui_.workspace.panels_open ? control(Action::TogglePanel, Scenes) : id);
+      break;
+    case Action::TogglePanel:
+      ui_.workspace.dock.toggle(static_cast<std::size_t>(id.arg));
+      mark();
+      break;
+    case Action::ResetPanels:
+      ui_.workspace.dock = {};
+      mark();
+      break;
+    case Action::ResizePanel:
+    case Action::ResizeDock: break;
 
     case Action::UndoScene:
     case Action::RedoScene: {
@@ -1376,6 +1411,10 @@ void StudioController::key_press(const KeyEvent& e) {
   const bool arrow = e.key == Key::Left || e.key == Key::Right || e.key == Key::Up || e.key == Key::Down;
   const int direction = (e.key == Key::Left || e.key == Key::Up) ? -1 : 1;
 
+  if (dock_origin_ || (pressed_ && pressed_->action == Action::SelectLayer)) {
+    if (e.key == Key::Escape) cancel_panel_drag();
+    return;
+  }
   if (v.dialog) {
     if (e.key == Key::Escape) return activate(control(Action::KeepOpen));
     if (e.key == Key::Tab) return move_focus(e.shift ? -1 : 1);
@@ -1429,6 +1468,25 @@ void StudioController::key_press(const KeyEvent& e) {
     if (e.key == Key::Up) return move_focus(-1);
     if (press) activate(focus_.value_or(control(Action::CloseMenu)));
     return;
+  }
+
+  if (v.workspace.panels_open) {
+    if (e.key == Key::Escape) return activate(control(Action::Panels));
+    if (e.key == Key::Tab) return move_focus(e.shift ? -1 : 1);
+    if (arrow) return move_focus(direction);
+    if (press) activate_focus();
+    return;
+  }
+  if (fullscreen()) {
+    if (e.key == Key::Escape || e.key == Key::F11 || press) leave_fullscreen();
+    return;
+  }
+  if (e.key == Key::F11) return activate(control(Action::Fullscreen));
+  if (focus_ && arrow) {
+    const bool horizontal = e.key == Key::Left || e.key == Key::Right;
+    if (focus_->action == (horizontal ? Action::ResizePanel : Action::ResizeDock)) {
+      return resize_panel(*focus_, ui_.workspace.dock, static_cast<float>(direction) * 12);
+    }
   }
 
   if (auto* field = focused_field(); field && wants_text_input()) {
@@ -1532,7 +1590,57 @@ std::optional<Rect> StudioController::rect_of(ControlId id) const {
   return std::nullopt;
 }
 
-void StudioController::set_hits(std::vector<Hit> hits) { hits_ = std::move(hits); }
+void StudioController::set_hits(std::vector<Hit> hits, Size window) {
+  hits_ = std::move(hits);
+  window_ = window;
+}
+
+void StudioController::leave_fullscreen() {
+  if (!fullscreen()) return;
+  ui_.workspace.fullscreen = false;
+  hits_.clear();
+  pressed_.reset();
+  hover_.reset();
+  set_focus(control(Action::Fullscreen));
+}
+
+void StudioController::resize_panel(ControlId id, const Dock& origin, float delta) {
+  auto& dock = ui_.workspace.dock;
+  dock = origin;
+  if (id.action == Action::ResizeDock) {
+    const float available = window_.h - kStatusH;
+    dock.preferred_height = std::clamp(origin.height(available) - std::round(delta),
+                                       Dock::min_height, std::max(Dock::min_height, available - Dock::min_stage));
+  } else {
+    dock.resize(static_cast<std::size_t>(id.arg), delta, window_.w);
+  }
+  mark();
+}
+
+void StudioController::cancel_panel_drag() {
+  if (dock_origin_) ui_.workspace.dock = *dock_origin_;
+  dock_origin_.reset();
+  ui_.workspace.dragging_source.reset();
+  ui_.workspace.can_drop = false;
+  pressed_.reset();
+  mark();
+}
+
+void StudioController::update_source_drag(float x, float y) {
+  auto& workspace = ui_.workspace;
+  if (!workspace.dragging_source && std::hypot(x - press_x_, y - press_y_) < kDragThreshold) return;
+  const auto slot = static_cast<SourceSlot>(pressed_->arg);
+  workspace.dragging_source = slot;
+  const auto other = slot == SourceSlot::Screen ? SourceSlot::Camera : SourceSlot::Screen;
+  const auto name = rect_of(control(Action::SelectLayer, other));
+  const auto device = rect_of(control(Action::ChooseSource, other));
+  // Dropping anywhere on the other source (including its device picker)
+  // moves the dragged row. No other control fires on release.
+  const auto eye = rect_of(control(Action::ToggleLayer, other));
+  workspace.can_drop = name && device && eye && x >= name->x && x < eye->right() &&
+                       y >= name->y && y < device->bottom();
+  mark();
+}
 
 CursorShape StudioController::cursor() const {
   const auto shape = [](Handle h) {
@@ -1547,6 +1655,10 @@ CursorShape StudioController::cursor() const {
     return CursorShape::Default;
   };
   if (drag_) return shape(drag_->handle);
+  if (ui_.workspace.dragging_source) return CursorShape::Move;
+  const auto target = dock_origin_ ? pressed_ : hover_;
+  if (target && target->action == Action::ResizePanel) return CursorShape::ResizeWidth;
+  if (target && target->action == Action::ResizeDock) return CursorShape::ResizeHeight;
   if (!hover_) return CursorShape::Default;
   if (is_field(hover_->action)) return CursorShape::Text;
   if (hover_->action != Action::Canvas) return CursorShape::Pointer;
@@ -1588,6 +1700,11 @@ void StudioController::pointer_motion(float x, float y) {
     hover_ = over;
     mark();
   }
+  if (dock_origin_ && pressed_) {
+    resize_panel(*pressed_, *dock_origin_,
+                 pressed_->action == Action::ResizeDock ? y - press_y_ : x - press_x_);
+  }
+  if (pressed_ && pressed_->action == Action::SelectLayer) update_source_drag(x, y);
   if (dragging_gain_) set_gain_from_x(x, false);
   if (drag_) drag_to(x, y);
 }
@@ -1602,13 +1719,18 @@ void StudioController::pointer_leave() {
 void StudioController::pointer_press(float x, float y) {
   pointer_motion(x, y);
   pressed_ = hover_;
+  press_x_ = x;
+  press_y_ = y;
   if (!pressed_) {
     // A click on empty space closes an open menu and drops focus.
     if (ui_.menu) activate(control(Action::CloseMenu));
+    if (ui_.workspace.panels_open) activate(control(Action::Panels));
     return;
   }
   focus_ = pressed_;
-  if (pressed_->action == Action::MicGain || pressed_->action == Action::SystemGain) {
+  if (pressed_->action == Action::ResizePanel || pressed_->action == Action::ResizeDock) {
+    dock_origin_ = ui_.workspace.dock;
+  } else if (pressed_->action == Action::MicGain || pressed_->action == Action::SystemGain) {
     ui_.gain_slot = pressed_->action == Action::MicGain ? SourceSlot::Microphone
                                                         : SourceSlot::SystemAudio;
     dragging_gain_ = true;
@@ -1640,6 +1762,19 @@ void StudioController::pointer_press(float x, float y) {
 
 void StudioController::pointer_release(float x, float y) {
   pointer_motion(x, y);
+  if (dock_origin_) {
+    dock_origin_.reset();
+    pressed_.reset();
+    mark();
+    return;
+  }
+  if (ui_.workspace.dragging_source) {
+    const auto slot = *ui_.workspace.dragging_source;
+    const bool dropped = ui_.workspace.can_drop;
+    cancel_panel_drag();
+    if (dropped) activate(control(Action::SwapLayers, slot));
+    return;
+  }
   if (dragging_gain_) {
     set_gain_from_x(x, true);
     dragging_gain_ = false;

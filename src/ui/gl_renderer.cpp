@@ -361,7 +361,9 @@ void GlRenderer::render(const DrawList& ops, int buffer_w, int buffer_h, float s
   auto& g = i.gl;
   const float vw = static_cast<float>(buffer_w), vh = static_cast<float>(buffer_h);
   g.Viewport(0, 0, buffer_w, buffer_h);
-  g.ClearColor(cf(theme::kWindow.r), cf(theme::kWindow.g), cf(theme::kWindow.b), 1.0f);
+  const auto* background = ops.empty() ? nullptr : std::get_if<FillRect>(&ops.front());
+  const auto clear = background ? background->fill : theme::kDefault.window;
+  g.ClearColor(cf(clear.r), cf(clear.g), cf(clear.b), 1.0f);
   g.Clear(GL_COLOR_BUFFER_BIT);
   g.Enable(GL_BLEND);
   g.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

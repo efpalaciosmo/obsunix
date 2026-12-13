@@ -53,7 +53,7 @@ struct StudioRig {
     const auto view = ctl.view();
     frame = build_frame({view, window, scale, metrics, ctl.focus(), ctl.hover(), preview_present,
                          vertical_present});
-    ctl.set_hits(frame.hits);
+    ctl.set_hits(frame.hits, window);
   }
 
   const Rect& rect_of(ControlId id) const {
@@ -91,7 +91,7 @@ struct StudioRig {
   // Convenience scenarios.
   void share_screen() {
     fakes.screen.mode = FakeCapture::Mode::Succeed;
-    ctl.set_hits(frame.hits);
+    ctl.set_hits(frame.hits, window);
     click(control(Action::ChooseSource, static_cast<int>(SourceSlot::Screen)));
     pump();
   }

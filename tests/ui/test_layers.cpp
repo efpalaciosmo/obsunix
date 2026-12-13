@@ -257,3 +257,36 @@ OBSUNIX_TEST(the_cursor_follows_what_a_press_would_grab) {
   rig.ctl.pointer_motion(r.x + 2, r.y + 2);
   CHECK(rig.ctl.cursor() == CursorShape::Pointer);
 }
+
+OBSUNIX_TEST(dropping_a_source_swaps_only_the_edited_canvas_once) {
+  StudioRig rig;
+  overlay(rig);
+  rig.click(control(Action::EditCanvas, V));
+  const auto camera = rig.rect_of(control(Action::SelectLayer, kCamera));
+  const auto screen = rig.rect_of(control(Action::ChooseSource, kScreen));
+  const auto drag = [&] {
+    rig.ctl.pointer_press(camera.x + 8, camera.y + 8);
+    rig.ctl.pointer_motion(screen.x + 8, screen.y + 8);
+    CHECK(rig.ctl.view().workspace.can_drop);
+    CHECK(rig.ctl.cursor() == CursorShape::Move);
+    CHECK(rig.sent.empty());
+  };
+  drag();
+  rig.key(Key::Escape);
+  rig.ctl.pointer_release(screen.x + 8, screen.y + 8);
+  CHECK(rig.sent.empty());
+  drag();
+  rig.ctl.pointer_release(0, 0);
+  CHECK(rig.sent.empty());
+  drag();
+  rig.ctl.pointer_release(screen.x + 8, screen.y + 8);
+  REQUIRE_EQ(rig.sent.size(), 1u);
+  CHECK_EQ(rig.sent[0], "SetLayerOnTop");
+  CHECK(rig.scene().canvas(V).layers[1].slot == kCamera);
+  rig.pump();
+  CHECK(rig.scene().canvas(H).layers[1].slot == kCamera);
+  CHECK(rig.scene().canvas(V).layers[1].slot == kScreen);
+  rig.click(control(Action::UndoScene));
+  rig.pump();
+  CHECK(rig.scene().canvas(V).layers[1].slot == kCamera);
+}
