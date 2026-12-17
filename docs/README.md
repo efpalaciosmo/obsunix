@@ -4,7 +4,7 @@ This handbook is for the person coordinating parallel feature agents and for age
 
 | Document | Use it for |
 | --- | --- |
-| [Product specification](../README.md) | User workflows, feature behavior, and MVP acceptance criteria. |
+| [Product specification](product-spec.md) | User workflows, feature behavior, and MVP acceptance criteria. |
 | [Native architecture research](../NATIVE-ARCHITECTURE.md) | Luciole and OBS Studio source references, Linux media options, and current-machine evidence. |
 | [Agent instructions](AGENTS.md) | How to start a packet, make changes, and hand it back. |
 | [Architecture and contracts](contracts.md) | Component boundaries and behavior other packets can rely on. |

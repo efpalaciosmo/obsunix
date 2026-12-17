@@ -50,7 +50,7 @@ Core commands and state carry application values. D-Bus proxies, PipeWire handle
 - Screen and camera permission flows go through the selected desktop integration. Source access is released on stop or app shutdown.
 - Destination secrets stay out of UI error text, diagnostic logs, and fixtures. Mask the key in the UI. Persistent storage is a later product decision.
 - Errors distinguish cancellation, permission denial, lost input, and failed output where the backend supplies that information. Preserve enough context to suggest the next user action.
-- The media layer treats loss of one source and failure of one output as local events. Follow the [product behavior](../README.md) for which remaining sources are visible or audible.
+- The media layer treats loss of one source and failure of one output as local events. Follow the [product behavior](product-spec.md) for which remaining sources are visible or audible.
 
 ## Shared build and change ownership
 

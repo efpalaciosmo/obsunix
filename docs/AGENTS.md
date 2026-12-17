@@ -1,6 +1,6 @@
 # Instructions for OBSUnix feature agents
 
-Apply this handbook when a task expressly asks you to implement or integrate an OBSUnix work packet. The assigned packet defines your scope. Read the [product specification](../README.md), [contracts](contracts.md), and [integration plan](integration.md) before changing code. The [research notes](../NATIVE-ARCHITECTURE.md) explain the rationale and current platform evidence.
+Apply this handbook when a task expressly asks you to implement or integrate an OBSUnix work packet. The assigned packet defines your scope. Read the [product specification](product-spec.md), [contracts](contracts.md), and [integration plan](integration.md) before changing code. The [research notes](../NATIVE-ARCHITECTURE.md) explain the rationale and current platform evidence.
 
 ## Start a task
 

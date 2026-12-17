@@ -22,7 +22,7 @@ Use one worktree per packet from the shared revision. See the [round 2 integrati
 | Packaged recording | Repeat the flow inside the Flatpak sandbox using its actual runtime and plugins. Verify that the saved file is available at the location chosen through the file portal. |
 | One live destination | A controlled RTMP(S) test endpoint receives video and audio. The UI accurately reports connection, publishing, rejection, interruption, and stop. |
 | Concurrent outputs | Interrupt streaming while recording remains playable through the interruption. Cause a recording failure while the test endpoint continues receiving media. |
-| Complete MVP | Verify the [product feature acceptance criteria](../README.md), including camera layouts, grants and cancellation, mute, source loss, and independent controls. |
+| Complete MVP | Verify the [product feature acceptance criteria](product-spec.md), including camera layouts, grants and cancellation, mute, source loss, and independent controls. |
 
 ## Verification matrix
 
