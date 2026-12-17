@@ -1,0 +1,92 @@
+# Builds the Flatpak, signs it and publishes it as a Flatpak repository on
+# GitHub Pages, together with obsunix.flatpakref. To release: push a v* tag.
+name: Publish Flatpak
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  APP_ID: org.obsunix.OBSUnix
+  BRANCH: stable
+  PAGES_URL: https://efpalaciosmo.github.io/obsunix
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Flatpak and Flatpak Builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y flatpak ostree
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+
+      - name: Build
+        run: |
+          dbus-run-session flatpak run --filesystem="$PWD" org.flatpak.Builder \
+            --user --install-deps-from=flathub --force-clean --disable-rofiles-fuse \
+            --default-branch="$BRANCH" --repo="$PWD/unsigned-repo" \
+            build-flatpak-pkg packaging/flatpak/org.obsunix.OBSUnix.yml
+
+      - name: Sign and assemble the site
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          key=$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+          sign=(--gpg-sign="$key" --gpg-homedir="$GNUPGHOME")
+
+          mkdir site
+          ostree init --mode=archive-z2 --repo=site/repo
+          # Only the app ref: the debug symbols are not published.
+          flatpak build-commit-from "${sign[@]}" --src-repo=unsigned-repo \
+            site/repo "app/$APP_ID/x86_64/$BRANCH"
+          flatpak build-update-repo "${sign[@]}" --title=OBSUnix \
+            --default-branch="$BRANCH" site/repo
+
+          cat > site/obsunix.flatpakref <<REF
+          [Flatpak Ref]
+          Title=OBSUnix
+          Name=$APP_ID
+          Branch=$BRANCH
+          Url=$PAGES_URL/repo/
+          SuggestRemoteName=obsunix
+          Homepage=https://github.com/$GITHUB_REPOSITORY
+          RuntimeRepo=https://dl.flathub.org/repo/flathub.flatpakrepo
+          IsRuntime=false
+          GPGKey=$(gpg --export "$key" | base64 -w0)
+          REF
+          echo "<!DOCTYPE html><meta http-equiv=\"refresh\" content=\"0; url=https://github.com/$GITHUB_REPOSITORY\">" > site/index.html
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
