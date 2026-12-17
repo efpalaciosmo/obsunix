@@ -13,7 +13,8 @@ bool is_field(Action a) {
   return a == Action::EditLocation || a == Action::FieldSceneName ||
          a == Action::FieldDestinationName || a == Action::FieldEndpoint || a == Action::FieldKey ||
          a == Action::FieldOverlay || a == Action::FieldClientId || a == Action::FieldClientSecret ||
-         a == Action::FieldStreamTitle || a == Action::FieldStreamCategory;
+         a == Action::FieldStreamTitle || a == Action::FieldStreamDescription ||
+         a == Action::FieldStreamCategory;
 }
 constexpr float kGainStep = 0.05f;
 constexpr float kNudge = 0.01f;      // of the canvas, per arrow press
@@ -581,20 +582,32 @@ bool StudioController::youtube_signed_in() const {
 void StudioController::request_youtube_destination() {
   if (ui_.preparing_live || youtube_destination(snapshot_)) return;
   awaiting_ingest_ = true;
-  hooks_.accounts->prepare_live(false);
+  hooks_.accounts->prepare_live(std::nullopt);
 }
 
 bool StudioController::needs_youtube(const DestinationState& destination) const {
   return destination.name == kYouTubeDestination && youtube_signed_in();
 }
 
-void StudioController::go_live_on_youtube(std::vector<Command> then) {
-  if (ui_.preparing_live) return;
-  awaiting_ingest_ = false;
+void StudioController::review_youtube(std::vector<Command> then) {
+  if (ui_.preparing_live || ui_.youtube_review) return;
+  cancel_drag();
+  const auto& next = ui_.accounts->account(Platform::YouTube).next_broadcast;
+  ui_.youtube_review = YouTubeReview{filled(next.title), filled(next.description), next.visibility};
   after_live_ = std::move(then);
+  set_focus(control(Action::FieldStreamTitle));
+}
+
+void StudioController::confirm_youtube() {
+  auto settings = ui_.youtube_review->details();
+  if (!youtube_signed_in() || !settings.error().empty()) return;
+  ui_.youtube_review.reset();
+  ui_.preflight.clear();
+  focus_ = control(Action::ToggleBroadcast);
+  awaiting_ingest_ = false;
   ui_.preparing_live = true;
   ui_.notice.reset();
-  hooks_.accounts->prepare_live(true);
+  hooks_.accounts->prepare_live(std::move(settings));
   mark();
   poll_accounts();
 }
@@ -808,7 +821,7 @@ bool StudioController::mic_silent() const {
 void StudioController::start_broadcast() {
   const DestinationState* youtube = youtube_destination(snapshot_);
   if (youtube && youtube->enabled && needs_youtube(*youtube)) {
-    return go_live_on_youtube({StartBroadcast{}});
+    return review_youtube({StartBroadcast{}});
   }
   ui_.pending.broadcast = true;
   submit(StartBroadcast{});
@@ -1119,7 +1132,7 @@ void StudioController::activate(ControlId id) {
       const auto* d = snapshot_.destination(destination_of);
       if (!d || destination_pending()) break;
       if (snapshot_.broadcasting && !d->enabled && needs_youtube(*d)) {
-        go_live_on_youtube({SetDestinationEnabled{destination_of, true}});
+        review_youtube({SetDestinationEnabled{destination_of, true}});
         break;
       }
       ui_.pending.destinations.push_back(destination_of.value);
@@ -1130,7 +1143,7 @@ void StudioController::activate(ControlId id) {
       const auto* d = snapshot_.destination(destination_of);
       if (!d || d->phase != StreamPhase::Failed || destination_pending()) break;
       if (needs_youtube(*d)) {
-        go_live_on_youtube({SetDestinationEnabled{destination_of, false},
+        review_youtube({SetDestinationEnabled{destination_of, false},
                             SetDestinationEnabled{destination_of, true}});
         break;
       }
@@ -1163,7 +1176,9 @@ void StudioController::activate(ControlId id) {
           d && d->enabled && ui_.accounts && !youtube_signed_in()) {
         ui_.preflight.push_back("YouTube is signed out: no broadcast will be created there");
       }
-      if (ui_.preflight.empty()) {
+      if (const auto* d = youtube_destination(snapshot_); d && d->enabled && needs_youtube(*d)) {
+        review_youtube({StartBroadcast{}});
+      } else if (ui_.preflight.empty()) {
         start_broadcast();
       } else {
         cancel_drag();
@@ -1172,12 +1187,15 @@ void StudioController::activate(ControlId id) {
       }
       break;
     case Action::ConfirmGoLive:
+      if (ui_.youtube_review) return confirm_youtube();
       if (ui_.preflight.empty()) break;
       ui_.preflight.clear();
       focus_ = control(Action::ToggleBroadcast);
       start_broadcast();
       break;
     case Action::CancelGoLive:
+      ui_.youtube_review.reset();
+      after_live_.clear();
       ui_.preflight.clear();
       focus_ = control(Action::ToggleBroadcast);
       mark();
@@ -1253,10 +1271,15 @@ void StudioController::activate(ControlId id) {
     case Action::SignOut:
     case Action::OpenVerification:
     case Action::UpdateStreamInfo:
-    case Action::ChooseVisibility:
     case Action::AddAccountDestination:
     case Action::CloseAccounts: accounts_action(id); break;
+    case Action::ChooseVisibility:
+      if (!ui_.youtube_review) return accounts_action(id);
+      ui_.youtube_review->visibility = static_cast<Visibility>(id.arg);
+      mark();
+      break;
     case Action::FieldClientId:
+    case Action::FieldStreamDescription:
     case Action::FieldClientSecret:
     case Action::FieldStreamTitle:
     case Action::FieldStreamCategory: break;  // focus is enough
@@ -1291,7 +1314,10 @@ FieldState* StudioController::focused_field() {
       return ui_.accounts_dialog ? &ui_.accounts_dialog->client_id : nullptr;
     case Action::FieldClientSecret:
       return ui_.accounts_dialog ? &ui_.accounts_dialog->client_secret : nullptr;
+    case Action::FieldStreamDescription:
+      return ui_.youtube_review ? &ui_.youtube_review->description : nullptr;
     case Action::FieldStreamTitle:
+      if (ui_.youtube_review) return &ui_.youtube_review->title;
       return ui_.accounts_dialog ? &ui_.accounts_dialog->title : nullptr;
     case Action::FieldStreamCategory:
       return ui_.accounts_dialog ? &ui_.accounts_dialog->category : nullptr;
@@ -1453,6 +1479,13 @@ void StudioController::key_press(const KeyEvent& e) {
   if (v.preflight) {
     if (e.key == Key::Escape) return activate(control(Action::CancelGoLive));
     if (e.key == Key::Tab) return move_focus(e.shift ? -1 : 1);
+    if (auto* field = focused_field(); field && wants_text_input()) {
+      if (e.key == Key::Enter) {
+        if (focus_->action == Action::FieldStreamDescription) return text_input("\n");
+        return move_focus(1);
+      }
+      return edit_key(e, *field);
+    }
     if (arrow) return move_focus(direction);
     if (press) return activate_focus();
     return;
@@ -1571,11 +1604,12 @@ void StudioController::key_press(const KeyEvent& e) {
 void StudioController::text_input(std::string_view utf8) {
   auto* field = focused_field();
   if (!field || !wants_text_input() || utf8.empty()) return;
-  // Single-line fields: drop control characters and line breaks from pastes.
+  const bool multiline = focus_->action == Action::FieldStreamDescription;
   std::string clean;
   for (std::size_t i = 0; i < utf8.size();) {
     const auto start = i;
     const char32_t cp = utf8_decode(utf8, i);
+    if (multiline && cp == '\n') clean += '\n';
     if (cp >= 0x20 && cp != 0x7F) clean.append(utf8.substr(start, i - start));
   }
   if (clean.empty()) return;

@@ -877,6 +877,65 @@ OBSUNIX_TEST(signing_in_sends_the_credentials_and_never_shows_the_secret) {
   CHECK_EQ(opened[0], std::string("https://www.google.com/device"));
 }
 
+OBSUNIX_TEST(youtube_review_edits_only_the_next_broadcast_and_cancel_discards_the_draft) {
+  obsunix::testing::FakeAccounts accounts;
+  auto& youtube = accounts.account(Platform::YouTube);
+  youtube.sign_in = SignInState::SignedIn;
+  youtube.title = "Another scheduled event";
+  youtube.next_broadcast = {"Friday", "", Visibility::Unlisted};
+  StudioHooks hooks;
+  hooks.accounts = &accounts;
+  StudioRig rig(std::move(hooks));
+  rig.window = kMinWindow;
+  rig.share_screen();
+  rig.open_microphone();
+  rig.core.submit(AddDestination{kYouTubeDestination, "rtmps://live.example/app", "key",
+                                 CanvasId::Horizontal});
+  rig.pump();
+  const auto start = control(Action::ToggleBroadcast);
+  const auto confirm = control(Action::ConfirmGoLive);
+  const auto priv = control(Action::ChooseVisibility, static_cast<std::int64_t>(Visibility::Private));
+  rig.click(start);
+  auto view = rig.ctl.view();
+  REQUIRE(view.preflight && view.preflight->youtube);
+  CHECK(view.preflight->warnings.empty());
+  CHECK_EQ(view.preflight->youtube->title.text, "Friday");
+  rig.type(" night");
+  rig.click(priv);
+  rig.key(Key::Escape);
+  CHECK(accounts.calls.empty());
+  CHECK_EQ(youtube.next_broadcast.title, "Friday");
+  CHECK(youtube.next_broadcast.visibility == Visibility::Unlisted);
+  CHECK_EQ(rig.count("StartBroadcast"), 0);
+
+  rig.click(start);
+  rig.ctl.key_press({Key::Backspace, false, true});
+  rig.redraw();
+  CHECK(!rig.has_hit(confirm));
+  rig.type(std::string(101, 'a'));
+  CHECK(!rig.has_hit(confirm));
+  rig.ctl.key_press({Key::Backspace, false, true});
+  rig.type("Café en vivo");
+  rig.key(Key::Enter);
+  CHECK(rig.ctl.focus() == control(Action::FieldStreamDescription));
+  rig.type("Primera línea");
+  rig.key(Key::Enter);
+  rig.type("Segunda línea");
+  rig.click(priv);
+  youtube.title = "Unrelated refresh";
+  accounts.publish();
+  rig.ctl.poll_accounts();
+  rig.redraw();
+  CHECK(accounts.calls.empty());
+  CHECK(rig.ctl.view().preflight->youtube->visibility == Visibility::Private);
+  rig.click(confirm);
+  CHECK_EQ(accounts.calls.size(), 1u);
+  CHECK_EQ(youtube.next_broadcast,
+           (YouTubeBroadcast{"Café en vivo", "Primera línea\nSegunda línea", Visibility::Private}));
+  CHECK_EQ(rig.count("StartBroadcast"), 0);
+  CHECK(!rig.ctl.snapshot().broadcasting);
+}
+
 OBSUNIX_TEST(a_google_sign_in_adds_the_destination_and_goes_live_once_youtube_is_ready) {
   obsunix::testing::FakeAccounts accounts;
   StudioHooks hooks;
@@ -919,7 +978,10 @@ OBSUNIX_TEST(a_google_sign_in_adds_the_destination_and_goes_live_once_youtube_is
 
   const auto go_live = [&] {
     rig.click(control(Action::ToggleBroadcast));
-    if (rig.ctl.view().preflight) rig.click(control(Action::ConfirmGoLive));
+    const auto view = rig.ctl.view();
+    REQUIRE(view.preflight && view.preflight->youtube);
+    CHECK(!view.preflight->warnings.empty());
+    rig.click(control(Action::ConfirmGoLive));
     rig.pump();
   };
   // Nothing is sent until YouTube has the broadcast.

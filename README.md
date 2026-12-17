@@ -79,7 +79,7 @@ Record two short clips to the same folder. Both files open in a media player wit
 - **Go live** checks that the destination and stream key are present. A preflight warning identifies a muted or silent microphone or an expected source with no image. The user can continue past these warnings when the setup is intentional.
 - The UI distinguishes **Connecting**, **Live**, **Stopping**, and **Failed**. Live means the destination accepted the publish request and the app is sending media. The provider may have its own step to make the stream publicly visible.
 - Users can stop the stream from the studio. If a destination rejects the connection or the network drops, the user sees an actionable error and can retry. Error messages should avoid claiming a specific cause when the provider supplies only a generic failure.
-- The app supports one destination per session. Provider accounts, stream titles, and chat stay outside the MVP.
+- With a signed-in **YouTube account** destination, **Start broadcast** opens a review of the title, optional description and visibility. Choose **Public**, **Unlisted** or **Private**, then confirm with **Go live**. See [YouTube setup](src/platform/accounts/README.md#going-live-on-youtube).
 
 **Acceptance criteria**
 

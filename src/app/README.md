@@ -1,6 +1,6 @@
 # P7 — Application integration
 
-Composition root and entry point. Contract revision used: `obsunix-contract/7`.
+Composition root and entry point. Contract revision used: `obsunix-contract/8`.
 
 ## Integrated now
 

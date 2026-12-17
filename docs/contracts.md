@@ -30,6 +30,7 @@ Core commands and state carry application values. D-Bus proxies, PipeWire handle
 - Since `obsunix-contract/5`: `Accounts` sets up YouTube broadcasts (`prepare_live`, `ingest`, `set_visibility`; `AccountState::live`). The stream key is returned by `ingest()` and is never part of a snapshot.
 - Since `obsunix-contract/6`: `UndoSceneEdit` and `RedoSceneEdit` restore scene lists and their active scene, leaving audio and output settings alone. `SceneState` exposes `can_undo` and `can_redo`. Use a distinct nonzero `gesture` per drag in `SetLayer` and `SetOverlayBox` to group its updates. The last 100 edits are kept in memory only.
 - Since `obsunix-contract/7`, `SetMicNoiseSuppression` changes `scene.mic.noise_suppression` across scenes. P7 persists the preference (off in older settings), P6 exposes it in the mixer and P3 filters only the microphone before gain and the shared mix. Verify mute, source replacement and unaffected system audio with the filter enabled.
+- Since `obsunix-contract/8`, the studio passes the confirmed `YouTubeBroadcast` (title, description and visibility) to `Accounts::prepare_live`. Pass `std::nullopt` for ingest only. The account exposes `next_broadcast` separately from the title of an existing event. Canceling the review leaves the defaults and the network untouched.
 
 ## Media exchange
 

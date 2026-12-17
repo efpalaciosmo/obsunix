@@ -208,8 +208,9 @@ class StudioController final : public StateObserver {
   void request_youtube_destination();
   // True if turning this destination on needs a YouTube broadcast first.
   bool needs_youtube(const DestinationState& destination) const;
-  // Has YouTube set a broadcast up, then sends `then`.
-  void go_live_on_youtube(std::vector<Command> then);
+  // Hold the commands until the user confirms and YouTube is ready.
+  void review_youtube(std::vector<Command> then);
+  void confirm_youtube();
   void cancel_youtube_setup();
   // Acts on what YouTube answered.
   void follow_youtube();

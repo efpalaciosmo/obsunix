@@ -46,11 +46,12 @@ class FakeAccounts final : public Accounts {
   }
   void set_visibility(Visibility v) override {
     note(Platform::YouTube, std::string("visibility ") + visibility_name(v));
-    account(Platform::YouTube).visibility = v;
+    account(Platform::YouTube).next_broadcast.visibility = v;
     publish();
   }
-  void prepare_live(bool go_live) override {
-    note(Platform::YouTube, go_live ? "prepare live" : "prepare stream");
+  void prepare_live(std::optional<YouTubeBroadcast> broadcast) override {
+    if (broadcast) account(Platform::YouTube).next_broadcast = *broadcast;
+    note(Platform::YouTube, broadcast ? "prepare live" : "prepare stream");
     account(Platform::YouTube).live = LiveSetup::Preparing;
     publish();
   }

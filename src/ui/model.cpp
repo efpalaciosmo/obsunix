@@ -596,7 +596,7 @@ void build_broadcast(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
       b.hint = "Select a video source first";
     } else if (const auto* youtube = youtube_destination(snap);
                youtube && youtube->enabled && youtube_signed_in(ui)) {
-      const auto who = ui.accounts->account(Platform::YouTube).visibility;
+      const auto who = ui.accounts->account(Platform::YouTube).next_broadcast.visibility;
       b.hint = std::string("YouTube goes live as ") +
                (who == Visibility::Public     ? "public"
                 : who == Visibility::Unlisted ? "unlisted"
@@ -915,7 +915,7 @@ void build_accounts_dialog(const Snapshot& snap, const LocalUi& ui, StudioView& 
       out.hint = a.info_note;
       out.hint_tone = a.info_failed ? Tone::Warn : Tone::Neutral;
       if (!twitch) {
-        out.visibility = a.visibility;
+        out.visibility = a.next_broadcast.visibility;
         if (!youtube_destination(snap)) {
           const bool busy = a.live == LiveSetup::Preparing;
           out.add_destination =
@@ -954,11 +954,21 @@ void build_menu(const Snapshot& snap, const LocalUi& ui, StudioView& v) {
 }
 
 void build_preflight(const LocalUi& ui, StudioView& v) {
-  if (ui.preflight.empty()) return;
+  if (ui.preflight.empty() && !ui.youtube_review) return;
   PreflightView p;
   p.title = "Check before going live";
   p.warnings = ui.preflight;
-  p.confirm = {"Go live anyway", true, false, false, Tone::Neutral};
+  p.confirm.label = p.warnings.empty() ? "Go live" : "Go live anyway";
+  if (ui.youtube_review) {
+    const auto& draft = *ui.youtube_review;
+    p.title = "YouTube broadcast";
+    p.youtube = YouTubeReviewView{
+        field_view("Title", draft.title, "What are you streaming?"),
+        field_view("Description (optional)", draft.description, "Tell viewers about this stream"),
+        draft.visibility, draft.details().error()};
+    if (!youtube_signed_in(ui)) p.youtube->error = "Sign in to YouTube again before going live.";
+    p.confirm.enabled = p.youtube->error.empty();
+  }
   p.cancel = {"Cancel", true, false, false, Tone::Neutral};
   v.preflight = std::move(p);
 }
@@ -1186,8 +1196,15 @@ std::vector<ControlId> focus_order(const StudioView& v) {
     return order;
   }
   if (v.preflight) {
+    if (v.preflight->youtube) {
+      add(control(Action::FieldStreamTitle));
+      add(control(Action::FieldStreamDescription));
+      for (const auto who : kVisibilities) {
+        add(control(Action::ChooseVisibility, static_cast<std::int64_t>(who)));
+      }
+    }
     add(control(Action::CancelGoLive));
-    add(control(Action::ConfirmGoLive));
+    add(control(Action::ConfirmGoLive), v.preflight->confirm.enabled);
     return order;
   }
   if (v.video_dialog) {

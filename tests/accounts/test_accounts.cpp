@@ -389,8 +389,9 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
   // What the scripted channel holds once the studio has created things.
   auto stream = std::make_shared<bool>(false);
   auto broadcast = std::make_shared<std::string>();  // its privacy
+  auto active = std::make_shared<bool>(false);
   studio.secrets->values = {{"youtube.client-secret", "s"}, {"youtube.refresh-token", "r"}};
-  studio.http->handler = [stream, broadcast](const HttpRequest& r) -> HttpResponse {
+  studio.http->handler = [stream, broadcast, active](const HttpRequest& r) -> HttpResponse {
     if (has(r.url, "/token")) return {200, R"({"access_token":"yt-a"})"};
     if (has(r.url, "channels?part=snippet")) {
       return {200, R"({"items":[{"snippet":{"title":"My Channel"}}]})"};
@@ -407,14 +408,16 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
     }
     if (has(r.url, "liveBroadcasts/bind")) return {200, "{}"};
     if (has(r.url, "liveBroadcasts")) {
+      if (r.method == "PUT") return {200, R"({"status":{"privacyStatus":"private"}})"};
       if (r.method == "POST") {
         *broadcast = has(r.body, R"("privacyStatus":"public")") ? "public" : "unlisted";
-        return {200, R"({"id":"b1","snippet":{"liveChatId":"chat1"}})"};
+        return {200, R"({"id":"b1","snippet":{"liveChatId":"chat1"},"status":{"privacyStatus":"public"}})"};
       }
-      if (broadcast->empty() || !has(r.url, "broadcastStatus=upcoming")) {
+      if (broadcast->empty() || !has(r.url, *active ? "broadcastStatus=active" : "broadcastStatus=upcoming")) {
         return {200, R"({"items":[]})"};
       }
-      return {200, R"({"items":[{"id":"b1","snippet":{"title":"Friday night","liveChatId":"chat1"},)"
+      return {200, R"({"items":[{"id":"b1","snippet":{"title":"Friday night","liveChatId":"chat1",)"
+                   R"("description":"Line one\nLine two","scheduledStartTime":"2026-06-01T12:00:00Z"},)"
                    R"("status":{"privacyStatus":")" + *broadcast +
                    R"("},"contentDetails":{"boundStreamId":"s1","enableAutoStart":true,)"
                    R"("latencyPreference":"ultraLow"}}]})"};
@@ -434,7 +437,7 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
   REQUIRE(studio.until([](const AccountsSnapshot& s) {
     return s.account(Platform::YouTube).sign_in == SignInState::SignedIn;
   }));
-  CHECK(studio.account(Platform::YouTube).visibility == Visibility::Unlisted);
+  CHECK(studio.account(Platform::YouTube).next_broadcast.visibility == Visibility::Unlisted);
   CHECK(!studio.accounts->ingest());
 
   const auto ready = [&] {
@@ -443,7 +446,7 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
     });
   };
   // Only the stream key: nothing is broadcast.
-  studio.accounts->prepare_live(false);
+  studio.accounts->prepare_live(std::nullopt);
   REQUIRE(ready());
   REQUIRE(studio.accounts->ingest().has_value());
   CHECK_EQ(studio.accounts->ingest()->endpoint, std::string("rtmps://a.rtmps.youtube.com/live2"));
@@ -451,7 +454,9 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
   CHECK(studio.http->to("liveBroadcasts?part=snippet,status").empty());
 
   studio.accounts->set_visibility(Visibility::Public);
-  studio.accounts->prepare_live(true);
+  auto details = studio.account(Platform::YouTube).next_broadcast;
+  details.description = "Line one\nLine two";
+  studio.accounts->prepare_live(details);
   REQUIRE(ready());
   REQUIRE(studio.until([](const AccountsSnapshot& s) {
     return s.account(Platform::YouTube).chat == ChatLink::Connected;
@@ -460,6 +465,7 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
   REQUIRE_EQ(created.size(), std::size_t{1});
   CHECK(has(created[0].body, R"("title":"Friday night")"));
   CHECK(has(created[0].body, R"("privacyStatus":"public")"));
+  CHECK(has(created[0].body, R"("description":"Line one\u000aLine two")"));
   CHECK(has(created[0].body, R"("enableAutoStart":true)"));
   // Without this YouTube uses normal latency: viewers some 15 s behind.
   CHECK(has(created[0].body, R"("latencyPreference":"ultraLow")"));
@@ -468,25 +474,64 @@ OBSUNIX_TEST(youtube_going_live_prepares_a_stream_a_broadcast_and_its_chat) {
   // The stream was created once and then reused.
   CHECK_EQ(studio.http->to("liveStreams?part=snippet,cdn,contentDetails").size(), std::size_t{1});
 
-  // The same choices again: the broadcast not yet started is used. Another
-  // visibility: a new one.
+  // Reuse a prepared event. A change updates that same event before starting.
   const auto creations = [&] {
     return studio.http->to("liveBroadcasts?part=snippet,status,contentDetails").size();
   };
-  studio.accounts->prepare_live(true);
+  studio.accounts->prepare_live(studio.account(Platform::YouTube).next_broadcast);
   REQUIRE(ready());
   CHECK_EQ(creations(), std::size_t{1});
-  studio.accounts->set_visibility(Visibility::Unlisted);
-  studio.accounts->prepare_live(true);
+  CHECK(studio.http->to("liveBroadcasts?part=snippet,status").size() == 1);
+  details = {"Saturday", "Hola \"Canal\"\nDía 2", Visibility::Private};
+  studio.accounts->prepare_live(details);
   REQUIRE(ready());
-  CHECK_EQ(creations(), std::size_t{2});
+  CHECK_EQ(creations(), std::size_t{1});
+  const auto updates = studio.http->to("liveBroadcasts?part=snippet,status");
+  REQUIRE_EQ(updates.size(), 2u);
+  CHECK_EQ(updates.back().method, "PUT");
+  CHECK(has(updates.back().body, R"("id":"b1")"));
+  CHECK(has(updates.back().body, R"("title":"Saturday")"));
+  CHECK(has(updates.back().body, R"("scheduledStartTime":"2026-06-01T12:00:00Z")"));
+  CHECK(has(updates.back().body, R"("description":"Hola \"Canal\"\u000aDía 2")"));
+  CHECK(has(updates.back().body, R"("privacyStatus":"private")"));
+  Studio reopened;
+  reopened.deps.config_file = file;
+  reopened.start();
+  CHECK_EQ(reopened.account(Platform::YouTube).next_broadcast, details);
+
+  // A live public broadcast must never consume a new private stream.
+  {
+    std::lock_guard lock(studio.http->mutex);
+    *active = true;
+  }
+  studio.accounts->prepare_live(details);
+  REQUIRE(studio.until([](const AccountsSnapshot& s) {
+    return s.account(Platform::YouTube).live == LiveSetup::Failed;
+  }));
+  CHECK(!studio.accounts->ingest());
+  CHECK(has(studio.account(Platform::YouTube).live_note, "already live"));
+  CHECK_EQ(studio.http->to("liveBroadcasts?part=snippet,status").size(), 2u);
   std::filesystem::remove_all(file.parent_path());
+}
+
+OBSUNIX_TEST(youtube_checks_character_limits_before_preparing_a_broadcast) {
+  YouTubeBroadcast details;
+  details.title = "  ";
+  CHECK(!details.error().empty());
+  details.title = std::string(99, 'a') + "é";
+  details.description = std::string(4999, 'x') + "🎥";
+  CHECK(details.error().empty());
+  details.description += "x";
+  CHECK(!details.error().empty());
+  details.description.clear();
+  details.title += "x";
+  CHECK(!details.error().empty());
 }
 
 OBSUNIX_TEST(youtube_says_why_it_cannot_go_live) {
   Studio studio;
   studio.start();
-  studio.accounts->prepare_live(true);
+  studio.accounts->prepare_live(studio.account(Platform::YouTube).next_broadcast);
   REQUIRE(studio.until([](const AccountsSnapshot& s) {
     return s.account(Platform::YouTube).live == LiveSetup::Failed;
   }));

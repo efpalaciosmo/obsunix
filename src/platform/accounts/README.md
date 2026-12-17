@@ -27,15 +27,21 @@ Facebook is not supported: its live and comment APIs require app review.
 1. **Sign in with Google.** The studio gets the stream key of its own reusable stream (named
    `OBSUnix`, created the first time) and adds the **YouTube account** destination. For an earlier
    sign-in there is an **Add YouTube destination** button.
-2. **Start broadcast.** Before anything is sent, a broadcast bound to that stream is created with
-   the saved title and visibility (**Unlisted** until you choose another; always declared *not made
-   for kids*). It starts when video arrives and ends when it stops. The Chat tab opens with the chat
-   already on. If YouTube refuses, nothing starts and the reason is shown.
+2. **Start broadcast.** Review the title, optional description and who can watch. OBSUnix starts
+   with **Unlisted** and remembers the last confirmed choices. **Cancel** discards your edits.
+   Enter adds a line in the description. Tab moves between controls. The
+   [YouTube broadcast fields](https://developers.google.com/youtube/data/reference/rest/v3/liveBroadcasts)
+   allow 100 characters for the title and 5,000 for the description.
+3. **Go live.** OBSUnix prepares the event and waits for YouTube to confirm its visibility before
+   starting the outputs. The event starts when video arrives and ends when it stops. Chat opens
+   automatically. The existing audience setting remains *not made for kids*.
 
 - Broadcasts are created with **ultra-low latency** (viewers usually under 5 s behind, with less
   buffer against a bad connection). Left unset, YouTube uses normal latency.
-- A broadcast already live, or created earlier with the same title, visibility and latency and never
-  started, is reused. Broadcasts bound to other streams (scheduled by hand) are left alone.
+- A matching event on the OBSUnix stream can be reused. On retry, OBSUnix can update an upcoming
+  event it created in the current session while preserving the scheduled start and stream binding.
+  A conflicting live event or another prepared event with different settings requires review in
+  YouTube Studio. Events bound to other streams are left alone.
 - The destination is recognized by its name. Renamed, it is an ordinary destination.
 - If the connection stays down long enough for YouTube to end the broadcast, stop and start again:
   an automatic reconnection does not create a new one.
@@ -46,7 +52,7 @@ Facebook is not supported: its live and comment APIs require app review.
 - **Sign-in** is the OAuth device flow: the studio shows a code and the platform's page. Scopes:
   Twitch `channel:manage:broadcast chat:read`; Google `youtube`.
 - **Storage.** Refresh tokens and the Google client secret go to the desktop keyring
-  (`org.obsunix.Account`). Client IDs and the YouTube title and visibility go to `accounts.conf` next
+  (`org.obsunix.Account`). Client IDs and the YouTube title, description and visibility go to `accounts.conf` next
   to the other settings (mode 0600). The YouTube stream key is stored like any destination's.
   Access tokens stay in memory. Without a keyring a sign-in lasts until the studio closes. **Sign
   out** revokes and erases the token; the client secret is kept.

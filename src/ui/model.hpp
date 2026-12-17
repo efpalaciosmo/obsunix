@@ -118,6 +118,7 @@ enum class Action : std::uint8_t {
   FieldClientId,
   FieldClientSecret,
   FieldStreamTitle,
+  FieldStreamDescription,
   FieldStreamCategory,
   SignIn,
   CancelSignIn,
@@ -470,9 +471,15 @@ struct MenuView {
   std::string refresh_label;
 };
 
-// Shown before a broadcast starts when something looks unintended. The user can
-// go on anyway.
+struct YouTubeReviewView {
+  FieldView title, description;
+  Visibility visibility;
+  std::string error;
+};
+
+// YouTube settings and any existing warnings share one confirmation.
 struct PreflightView {
+  std::optional<YouTubeReviewView> youtube;
   std::string title;
   std::vector<std::string> warnings;
   Button confirm;
@@ -603,6 +610,13 @@ struct OverlayEditor {
   std::string error;  // why it could not be saved
 };
 
+struct YouTubeReview {
+  FieldState title, description;
+  Visibility visibility;
+
+  YouTubeBroadcast details() const { return {title.text, description.text, visibility}; }
+};
+
 struct AccountsDialog {
   Platform platform = Platform::Twitch;
   FieldState client_id;
@@ -646,7 +660,8 @@ struct LocalUi {
   std::optional<SourceSlot> menu;
   std::array<std::vector<SourceDescriptor>, kSlotCount> devices;
   bool video_dialog = false;
-  std::vector<std::string> preflight;  // not empty: the go-live check is open
+  std::vector<std::string> preflight;  // warnings before going live
+  std::optional<YouTubeReview> youtube_review;
   bool typed_location = true;  // false: the recording folder is only chosen
   bool keys_saved = false;     // the host keeps stream keys between runs
   bool close_dialog = false;

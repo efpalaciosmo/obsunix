@@ -43,7 +43,6 @@ constexpr std::int64_t kYouTubeFastestPollMs = 10'000;
 constexpr int kYouTubeWaitForBroadcast = 30;  // seconds
 // The reusable stream the studio's broadcasts are bound to, found by its name.
 constexpr char kYouTubeStreamName[] = "OBSUnix";
-constexpr char kYouTubeDefaultTitle[] = "Live stream";
 // Left out, YouTube picks normal latency, which puts viewers some 15 s behind.
 // "ultraLow" allows no captions and nothing above 1080p; the studio sends neither.
 constexpr char kYouTubeLatency[] = "ultraLow";
@@ -179,6 +178,7 @@ struct Session {
   std::string client_id, client_secret, access, refresh;
   std::string user_id, login;
   std::string live_chat_id;  // of the broadcast prepared to go live
+  std::string prepared_id;   // only edit an upcoming event we created
   std::jthread chat;  // Twitch's socket reader
   int chat_refusals = 0;
 };
@@ -313,22 +313,24 @@ class Service final : public Accounts {
   }
 
   void set_visibility(Visibility visibility) override {
-    update(Platform::YouTube, [visibility](AccountState& a) { a.visibility = visibility; });
+    update(Platform::YouTube, [visibility](AccountState& a) { a.next_broadcast.visibility = visibility; });
     worker(Platform::YouTube)->post([this](std::stop_token) { save_config(); });
   }
 
-  void prepare_live(bool go_live) override {
+  void prepare_live(std::optional<YouTubeBroadcast> broadcast) override {
     constexpr auto p = Platform::YouTube;
     const auto generation = auth_[platform_index(p)].load();
     const auto chat = chat_[platform_index(p)].load();
+    std::uint64_t request;
     update_snapshot([&](AccountsSnapshot& all) {
+      request = ++setup_request_;
       AccountState& a = all.accounts[platform_index(p)];
       a.live = LiveSetup::Preparing;
       a.live_note.clear();
       ingest_.reset();
     });
-    worker(p)->post([this, go_live, generation, chat](std::stop_token stop) {
-      prepare(go_live, generation, chat, stop);
+    worker(p)->post([this, broadcast = std::move(broadcast), generation, chat, request](std::stop_token stop) {
+      prepare(broadcast, generation, chat, request, stop);
     });
   }
 
@@ -380,15 +382,20 @@ class Service final : public Accounts {
       if (tab == std::string::npos) continue;
       const auto name = line.substr(0, tab);
       const auto value = line.substr(tab + 1);
+      auto& next = state_.accounts[platform_index(Platform::YouTube)].next_broadcast;
       if (name == secret_name(Platform::YouTube, "title")) {
-        live_title_ = clean_text(value, 400);
+        next.title = clean_text(value, 400);
+        continue;
+      }
+      if (name == secret_name(Platform::YouTube, "description")) {
+        next.description = Json::parse(value).string();
         continue;
       }
       if (!printable_token(value)) continue;
       if (name == secret_name(Platform::YouTube, "visibility")) {
         for (const auto v : kVisibilities) {
           if (value == privacy_value(v)) {
-            state_.accounts[platform_index(Platform::YouTube)].visibility = v;
+            next.visibility = v;
           }
         }
       }
@@ -405,7 +412,7 @@ class Service final : public Accounts {
     if (deps_.config_file.empty()) return;
     std::lock_guard file_lock(file_mutex_);
     const auto ids = snapshot();
-    const auto title = live_title();
+    const auto& next = ids.account(Platform::YouTube).next_broadcast;
     std::error_code error;
     std::filesystem::create_directories(deps_.config_file.parent_path(), error);
     auto temporary = deps_.config_file;
@@ -417,8 +424,9 @@ class Service final : public Accounts {
         if (!id.empty()) out << secret_name(p, "client-id") << '\t' << id << '\n';
       }
       out << secret_name(Platform::YouTube, "visibility") << '\t'
-          << privacy_value(ids.account(Platform::YouTube).visibility) << '\n';
-      if (!title.empty()) out << secret_name(Platform::YouTube, "title") << '\t' << title << '\n';
+          << privacy_value(next.visibility) << '\n';
+      out << secret_name(Platform::YouTube, "title") << '\t' << next.title << '\n';
+      out << secret_name(Platform::YouTube, "description") << '\t' << json_string(next.description) << '\n';
       if (!out) return;
     }
     std::filesystem::permissions(temporary,
@@ -426,11 +434,6 @@ class Service final : public Accounts {
                                      std::filesystem::perms::owner_write,
                                  error);
     std::filesystem::rename(temporary, deps_.config_file, error);
-  }
-
-  std::string live_title() const {
-    std::lock_guard lock(mutex_);
-    return live_title_;
   }
 
   // ---- signing in ----
@@ -453,16 +456,17 @@ class Service final : public Accounts {
     s.user_id.clear();
     s.login.clear();
     s.live_chat_id.clear();
+    s.prepared_id.clear();
     if (deps_.secrets) deps_.secrets->erase(secret_name(p, "refresh-token"));
     update_snapshot([&](AccountsSnapshot& all) {
       AccountState& a = all.accounts[platform_index(p)];
       const std::string id = a.client_id;
       const bool secret = a.has_client_secret;
-      const Visibility visibility = a.visibility;
+      auto next = std::move(a.next_broadcast);
       a = {};
       a.client_id = id;
       a.has_client_secret = secret;
-      a.visibility = visibility;
+      a.next_broadcast = std::move(next);
       if (p == Platform::YouTube) ingest_.reset();
       a.error = why;
       std::erase_if(all.chat, [p](const ChatMessage& m) { return m.platform == p; });
@@ -715,9 +719,8 @@ class Service final : public Accounts {
     std::string why;
     const auto broadcast = find_broadcast(stop, why);
     if (!broadcast) return info_result(p, why, true);
-    const auto saved = live_title();
     update(p, [&](AccountState& a) {
-      a.title = broadcast->id.empty() ? saved : broadcast->title;
+      a.title = broadcast->id.empty() ? a.next_broadcast.title : broadcast->title;
       a.info_busy = false;
       a.info_failed = false;
       a.info_note = broadcast->id.empty() ? "A broadcast is created when you go live."
@@ -779,10 +782,7 @@ class Service final : public Accounts {
       });
       return info_result(p, "Updated on Twitch.", false);
     }
-    {
-      std::lock_guard lock(mutex_);
-      live_title_ = clean_text(title, 400);
-    }
+    update(p, [&](AccountState& a) { a.next_broadcast.title = clean_text(title, 400); });
     save_config();
     std::string why;
     const auto broadcast = find_broadcast(stop, why);
@@ -852,11 +852,18 @@ class Service final : public Accounts {
   // Leaves a broadcast bound to `stream`: the one already live, one prepared
   // earlier with the same choices, or a new one. A broadcast bound to another
   // stream, such as one scheduled by hand, is never touched.
-  bool ready_broadcast(const std::string& stream, std::stop_token stop, std::string& why) {
+  bool ready_broadcast(const std::string& stream, const YouTubeBroadcast& settings,
+                       std::stop_token stop, std::string& why) {
     Session& s = session(Platform::YouTube);
-    const std::string title = live_title();
-    const std::string privacy =
-        privacy_value(snapshot().account(Platform::YouTube).visibility);
+    const std::string privacy = privacy_value(settings.visibility);
+    const std::string fields = "\"snippet\":{\"title\":" + json_string(settings.title) +
+                               ",\"description\":" + json_string(settings.description) +
+                               ",\"scheduledStartTime\":";
+    const auto privacy_matches = [&](const Json& result) {
+      if (result.at("status").text("privacyStatus") == privacy) return true;
+      why = "YouTube did not confirm the chosen visibility. Check the event in YouTube Studio.";
+      return false;
+    };
     const std::string base = std::string(kYouTubeApi) + "liveBroadcasts";
     for (const bool live : {true, false}) {
       const auto answer = call(Platform::YouTube,
@@ -873,18 +880,39 @@ class Service final : public Accounts {
         const Json details = item.at("contentDetails");
         if (details.text("boundStreamId") != stream) continue;
         const Json snippet = item.at("snippet");
-        const bool same = details.at("enableAutoStart").boolean() &&
-                          details.text("latencyPreference") == kYouTubeLatency &&
-                          item.at("status").text("privacyStatus") == privacy &&
-                          (title.empty() || snippet.text("title") == title);
-        if (!live && !same) continue;
+        const bool same = item.at("status").text("privacyStatus") == privacy &&
+                          snippet.text("title") == settings.title &&
+                          snippet.text("description") == settings.description;
+        if (live && !same) {
+          why = "A broadcast with different details is already live. End it in YouTube Studio first.";
+          return false;
+        }
+        if (!live && (!details.at("enableAutoStart").boolean() ||
+                      details.text("latencyPreference") != kYouTubeLatency)) continue;
+        if (!same) {
+          if (s.prepared_id.empty() || item.text("id") != s.prepared_id) {
+            why = "Another event uses this stream. Check its details in YouTube Studio first.";
+            return false;
+          }
+          // A retry can change the settings. Keep the existing binding and start time.
+          const auto body = "{\"id\":" + json_string(item.text("id")) + "," + fields +
+                            json_string(snippet.text("scheduledStartTime")) +
+                            "},\"status\":{\"privacyStatus\":" + json_string(privacy) + "}}";
+          const auto changed = call(Platform::YouTube,
+                                    {"PUT", base + "?part=snippet,status", {}, "application/json", body},
+                                    stop);
+          if (changed.status != 200) {
+            why = "YouTube: " + said(changed);
+            return false;
+          }
+          if (!privacy_matches(Json::parse(changed.body))) return false;
+        }
         s.live_chat_id = snippet.text("liveChatId");
         return true;
       }
     }
     const std::string body =
-        "{\"snippet\":{\"title\":" + json_string(title.empty() ? kYouTubeDefaultTitle : title) +
-        ",\"scheduledStartTime\":" + json_string(utc_time(std::chrono::seconds(60))) +
+        "{" + fields + json_string(utc_time(std::chrono::seconds(60))) +
         "},\"status\":{\"privacyStatus\":" + json_string(privacy) +
         ",\"selfDeclaredMadeForKids\":false},\"contentDetails\":{\"enableAutoStart\":true,"
         "\"enableAutoStop\":true,\"latencyPreference\":" + json_string(kYouTubeLatency) +
@@ -898,6 +926,7 @@ class Service final : public Accounts {
       return false;
     }
     const Json broadcast = Json::parse(made.body);
+    if (!privacy_matches(broadcast)) return false;
     const auto bound = call(Platform::YouTube,
                             {"POST",
                              base + "/bind?part=id&id=" + encode(broadcast.text("id")) +
@@ -908,33 +937,44 @@ class Service final : public Accounts {
       why = "YouTube: " + said(bound);
       return false;
     }
+    s.prepared_id = broadcast.text("id");
     s.live_chat_id = broadcast.at("snippet").text("liveChatId");
     return true;
   }
 
-  void prepare(bool go_live, std::uint64_t generation, std::uint64_t chat, std::stop_token stop) {
+  void prepare(const std::optional<YouTubeBroadcast>& broadcast, std::uint64_t generation,
+               std::uint64_t chat, std::uint64_t request, std::stop_token stop) {
     constexpr auto p = Platform::YouTube;
     if (!current(p, generation)) return;
-    const auto failed = [this](const std::string& why) {
+    const auto failed = [this, request](const std::string& why) {
       update(p, [&](AccountState& a) {
+        if (request != setup_request_) return;
         a.live = LiveSetup::Failed;
         a.live_note = why;
       });
     };
     Session& s = session(p);
     if (s.access.empty()) return failed("Sign in to YouTube first.");
+    if (broadcast) {
+      if (const auto error = broadcast->error(); !error.empty()) return failed(error);
+      update(p, [&](AccountState& a) { a.next_broadcast = *broadcast; });
+      save_config();
+    }
     std::string why;
     const auto stream = find_stream(stop, why);
     if (!stream) return failed(why);
-    if (go_live && !ready_broadcast(stream->id, stop, why)) return failed(why);
+    if (broadcast && !ready_broadcast(stream->id, *broadcast, stop, why)) return failed(why);
     if (!current(p, generation)) return;
     update_snapshot([&](AccountsSnapshot& all) {
-      all.accounts[platform_index(p)].live = LiveSetup::Ready;
+      if (request != setup_request_) return;
+      auto& account = all.accounts[platform_index(p)];
+      if (broadcast) account.title = broadcast->title;
+      account.live = LiveSetup::Ready;
       ingest_ = stream->ingest;
     });
     // Unless the chat was switched while this was under way.
     auto expected = chat;
-    if (!go_live || !chat_[platform_index(p)].compare_exchange_strong(expected, chat + 1)) return;
+    if (!broadcast || !chat_[platform_index(p)].compare_exchange_strong(expected, chat + 1)) return;
     update(p, [](AccountState& a) {
       a.chat = ChatLink::Connecting;
       a.chat_note.clear();
@@ -1157,8 +1197,8 @@ class Service final : public Accounts {
   mutable std::mutex mutex_;
   AccountsSnapshot state_;
   std::uint64_t sequence_ = 0;  // under mutex_
-  std::string live_title_;               // under mutex_
   std::optional<StreamIngest> ingest_;   // under mutex_
+  std::uint64_t setup_request_ = 0;  // a late reply cannot start a newer review
 
   std::mutex wake_mutex_;
   std::function<void()> wake_;

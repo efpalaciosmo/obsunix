@@ -5,6 +5,7 @@
 // the studio is what hands a platform's stream key to a destination. Plain values and an interface; the networking lives in
 // src/platform/accounts.
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -39,6 +40,25 @@ constexpr const char* visibility_name(Visibility v) {
   return v == Visibility::Public ? "Public" : v == Visibility::Unlisted ? "Unlisted" : "Private";
 }
 
+// Confirm these together so a later account refresh cannot change a pending start.
+struct YouTubeBroadcast {
+  std::string title = "Live stream";
+  std::string description;
+  Visibility visibility = Visibility::Unlisted;
+
+  bool operator==(const YouTubeBroadcast&) const = default;
+  std::string error() const {
+    const auto length = [](const std::string& text) {
+      return std::count_if(text.begin(), text.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; });
+    };
+    if (title.find_first_not_of(" \t\r\n") == std::string::npos) return "Enter a title for YouTube.";
+    if (title.find_first_of("\r\n\t") != std::string::npos) return "Keep the title on one line.";
+    if (length(title) > 100) return "Shorten the title to 100 characters.";
+    if (length(description) > 5000) return "Shorten the description to 5,000 characters.";
+    return {};
+  }
+};
+
 // Where Accounts::prepare_live stands.
 enum class LiveSetup : std::uint8_t { Idle, Preparing, Ready, Failed };
 
@@ -65,7 +85,7 @@ struct AccountState {
   ChatLink chat = ChatLink::Off;
   std::string chat_note;  // why there is no chat yet, or why it stopped
   // YouTube only.
-  Visibility visibility = Visibility::Unlisted;  // of the next broadcast
+  YouTubeBroadcast next_broadcast;  // independent of the current or scheduled event
   LiveSetup live = LiveSetup::Idle;
   std::string live_note;  // why preparing failed
 
@@ -120,11 +140,11 @@ class Accounts {
 
   // YouTube only. Kept between runs.
   virtual void set_visibility(Visibility visibility) = 0;
-  // Gets the YouTube stream to send to, creating one the first time. With
-  // `go_live` it also has a broadcast ready that starts when video arrives and
+  // Without details, get the reusable YouTube stream only. With details,
+  // also prepare a broadcast that starts when video arrives and
   // ends when it stops, and turns the chat on. The outcome shows in
   // AccountState::live; ingest() has a value once it is Ready.
-  virtual void prepare_live(bool go_live) = 0;
+  virtual void prepare_live(std::optional<YouTubeBroadcast> broadcast) = 0;
   virtual std::optional<StreamIngest> ingest() const = 0;
 };
 

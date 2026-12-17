@@ -339,6 +339,18 @@ std::vector<Scenario> scenarios() {
          r.ctl.request_close();
          r.feed_preview(8.0);
        }},
+      {"youtube-review", "review a YouTube broadcast before going live",
+       [](Rig& r) {
+         base_scene(r);
+         auto& youtube = r.accounts.account(Platform::YouTube);
+         youtube.sign_in = SignInState::SignedIn;
+         youtube.next_broadcast = {"Building a studio", "Today we set up a microphone and camera.\nBring your questions!", Visibility::Unlisted};
+         r.accounts.publish();
+         r.ctl.poll_accounts();
+         r.add_destination(kYouTubeDestination);
+         r.click(control(Action::ToggleBroadcast));
+         r.feed_preview(6.0);
+       }},
       {"preflight", "go-live check: muted microphone and a camera layer without a camera",
        [](Rig& r) {
          base_scene(r);

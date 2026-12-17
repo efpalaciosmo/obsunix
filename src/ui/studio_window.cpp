@@ -689,7 +689,8 @@ void Window::paste() {
   wl_display_flush(display_);
   std::string data;
   const auto deadline = Clock_::now() + std::chrono::milliseconds(500);
-  while (data.size() < 8192) {
+  // A YouTube description can contain 5,000 four-byte characters.
+  while (data.size() < 24 * 1024) {
     pollfd p{fds[0], POLLIN, 0};
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock_::now()).count();
     if (left <= 0 || poll(&p, 1, static_cast<int>(left)) <= 0) break;

@@ -1,6 +1,6 @@
 # Studio UI
 
-Contract revision used: `obsunix-contract/7`. Owned paths: `src/ui/`, `tests/ui/`.
+Contract revision used: `obsunix-contract/8`. Owned paths: `src/ui/`, `tests/ui/`.
 
 ## What is here
 
@@ -109,9 +109,9 @@ Hooks and feeds the host supplies (all optional):
   while they stop and cancels the close.
 * **Go-live check.** *Start broadcast* first lists what looks unintended: no microphone, a muted one, volume
   at 0%, no signal for 3 s (level at or under −59 dBFS), or a visible layer of a canvas about to be sent whose
-  source has no picture. *Cancel* has the focus; *Go live anyway* starts. With nothing to say, or when no
-  destination could start (the core says why), it goes straight to the core. Turning a destination on during a
-  broadcast does not ask.
+  source has no picture. A signed-in *YouTube account* destination adds title, description and
+  visibility to the same confirmation, even without warnings. Enabling or retrying that destination
+  during a broadcast also opens the review. Other destinations keep their existing flow.
 * **Signals.** `SIGINT`, `SIGTERM` and `SIGHUP` stop the outputs without asking and close once the recording is
   finalized. The same signal a second time ends the process at once.
 * **Overlays.** The *Overlays* section in Sources lists those of the active scene, top first; the switch acts on the

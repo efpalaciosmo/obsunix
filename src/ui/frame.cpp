@@ -1226,6 +1226,64 @@ class Builder {
     }
   }
 
+  void visibility_picker(float x, float y, float w, Visibility selected) {
+    text("Who can watch", {x, y, w, 18}, colors_.text, kSmall);
+    fill({x, y + 20, w, 34}, colors_.window, 8);
+    const float third = (w - 6) / 3;
+    for (const auto who : kVisibilities) {
+      segment(control(Action::ChooseVisibility, static_cast<std::int64_t>(who)),
+              {x + 3 + third * static_cast<float>(who), y + 23, third, 28},
+              visibility_name(who), selected == who);
+    }
+  }
+
+  // Four visible lines, keeping byte offsets through word wrapping so the
+  // caret follows UTF-8 edits and pasted paragraphs.
+  void description_field(float x, float y, float w, const FieldView& f) {
+    const auto id = control(Action::FieldStreamDescription);
+    const Rect box{x, y + 18, w, 86};
+    text(f.label, {x, y, w - 110, 16}, colors_.dim, kSmall);
+    const auto count = utf8_length(f.text);
+    text(std::to_string(count) + " / 5000", {x + w - 108, y, 108, 16},
+         count > 5000 ? colors_.bad : colors_.dim, kSmall, false, TextAlign::Right);
+    fill(box, colors_.window, 8);
+    stroke(box, focused(id) ? colors_.focus : colors_.border, focused(id) ? 2 : 1, 8);
+    add_hit(id, box);
+    const std::string_view value = f.text;
+    std::vector<std::size_t> lines{0};
+    float width = 0;
+    std::size_t word = 0;
+    for (std::size_t i = 0; i < value.size();) {
+      const auto next = utf8_next(value, i);
+      if (value[i] == '\n') {
+        lines.push_back(next);
+        width = 0;
+      } else {
+        width += tw(value.substr(i, next - i), kFont);
+        if (width > w - 24 && i > lines.back()) {
+          lines.push_back(word > lines.back() ? word : i);
+          width = tw(value.substr(lines.back(), next - lines.back()), kFont);
+        }
+        if (value[i] == ' ') word = next;
+      }
+      i = next;
+    }
+    const std::size_t caret = std::upper_bound(lines.begin(), lines.end(), f.cursor) - lines.begin() - 1;
+    const std::size_t first = caret > 3 ? caret - 3 : 0;
+    for (auto i = first; i < std::min(lines.size(), first + 4); ++i) {
+      const auto end = i + 1 < lines.size() ? lines[i + 1] : value.size();
+      auto line = value.substr(lines[i], end - lines[i]);
+      if (line.ends_with('\n')) line.remove_suffix(1);
+      const Rect row{x + 10, box.y + 7 + (i - first) * 18, w - 20, 18};
+      if (value.empty()) text(f.placeholder, row, colors_.disabled);
+      else text(std::string(line), row, colors_.text);
+      if (focused(id) && i == caret) {
+        const float cx = row.x + tw(line.substr(0, f.cursor - lines[i]), kFont);
+        fill({cx, row.y + 1, 1.5f, 16}, colors_.accent_text);
+      }
+    }
+  }
+
   void accounts_dialog(float W, float H) {
     const auto& d = *v_.accounts_dialog;
     const Rect r = modal_panel(W, H, 480, 420);
@@ -1251,14 +1309,7 @@ class Builder {
     add_field(Action::FieldStreamTitle, d.title);
     add_field(Action::FieldStreamCategory, d.category);
     if (d.visibility) {
-      text("Who can watch", {x, y, w, 18}, colors_.text, kSmall);
-      fill({x, y + 20, w, 34}, colors_.window, 8);
-      const float third = (w - 6) / 3;
-      for (const auto who : kVisibilities) {
-        segment(control(Action::ChooseVisibility, static_cast<std::int64_t>(who)),
-                {x + 3 + third * static_cast<float>(who), y + 23, third, 28},
-                visibility_name(who), *d.visibility == who);
-      }
+      visibility_picker(x, y, w, *d.visibility);
       y += 62;
     }
     if (d.add_destination) {
@@ -1455,7 +1506,7 @@ class Builder {
 
   void preflight(float W, float H) {
     const auto& p = *v_.preflight;
-    const float want = 480;
+    const float want = p.youtube ? 540 : 480;
     const float inner = std::min(want, W - 2 * kMargin) - 40 - 16;
     std::vector<float> heights;
     float body = 0;
@@ -1464,9 +1515,22 @@ class Builder {
       heights.push_back(kLine * static_cast<float>(lines) + 4);
       body += heights.back() + 8;
     }
-    const Rect r = modal_panel(W, H, want, 54 + body + 66);
+    const Rect r = modal_panel(W, H, want, 54 + body + 66 + (p.youtube ? 272 : 0));
     text(p.title, {r.x + 20, r.y + 18, r.w - 40, 26}, colors_.text, 17, true);
     float y = r.y + 54;
+    if (p.youtube) {
+      const auto& d = *p.youtube;
+      const float x = r.x + 20, w = r.w - 40;
+      field(control(Action::FieldStreamTitle), {x, y, w, 52}, d.title);
+      description_field(x, y + 64, w, d.description);
+      visibility_picker(x, y + 180, w, d.visibility);
+      const char* help = d.visibility == Visibility::Public ? "Anyone can find and watch this stream."
+                         : d.visibility == Visibility::Unlisted ? "Anyone with the link can watch."
+                         : "Only you and people you invite can watch.";
+      text(d.error.empty() ? help : d.error, {x, y + 239, w, 20},
+           d.error.empty() ? colors_.dim : colors_.bad, kSmall);
+      y += 272;
+    }
     for (std::size_t i = 0; i < p.warnings.size(); ++i) {
       fill({r.x + 20, y + 6, 6, 6}, colors_.warn, 3);
       paragraph(p.warnings[i], {r.x + 36, y, inner, heights[i]}, colors_.text, kFont, 3);
