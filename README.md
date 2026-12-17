@@ -26,7 +26,19 @@ niri is the only compositor I test on. GNOME, KDE and others might work; if you 
 
 ## Install
 
-It's not on Flathub yet, but building the Flatpak takes three commands. If you don't have Flatpak Builder:
+You need Flatpak. Then it's one command:
+
+```sh
+flatpak install --user https://efpalaciosmo.github.io/obsunix/obsunix.flatpakref
+```
+
+Open OBSUnix from your launcher or run `flatpak run org.obsunix.OBSUnix`. New versions arrive with `flatpak update`. To remove it, `flatpak uninstall --user org.obsunix.OBSUnix`.
+
+The package is built for x86_64. If something doesn't work, `flatpak run org.obsunix.OBSUnix --backends` shows what the app can find on your system.
+
+### From source
+
+You'll need Flatpak Builder:
 
 ```sh
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
@@ -41,15 +53,7 @@ cd obsunix
 packaging/flatpak/build.sh
 ```
 
-The script pulls the GNOME 51 runtime and SDK if you don't have them. When it finishes, open OBSUnix from your launcher or run:
-
-```sh
-flatpak run org.obsunix.OBSUnix
-```
-
-To update, `git pull` and run `build.sh` again. To remove it, `flatpak uninstall --user org.obsunix.OBSUnix`.
-
-If something doesn't work, `flatpak run org.obsunix.OBSUnix --backends` shows what the app can find on your system.
+This builds your checkout and installs it for your user, pulling the GNOME 51 runtime and SDK if you don't have them.
 
 ## Hacking on it
 
