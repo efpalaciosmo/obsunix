@@ -6,6 +6,47 @@ The first release covers one horizontal scene, local recording, and one RTMP or 
 
 For implementation and parallel agent assignments, see the [engineering handbook](docs/README.md).
 
+## Supported environments
+
+OBSUnix is for Linux desktops running Wayland.
+
+| Environment | Status |
+| --- | --- |
+| niri on Wayland (Fedora atomic, GNOME portal backend) | Primary development and test environment. |
+| GNOME, KDE Plasma and other Wayland desktops | Not tested yet. |
+| X11 | Not supported. The app is a native Wayland client with no X11 fallback. |
+
+It needs PipeWire, EGL/GLES, and `xdg-desktop-portal` with a backend that provides the ScreenCast portal (screen and window capture). The camera goes through the Camera portal.
+
+## Install with Flatpak
+
+OBSUnix is not on Flathub yet, so the package is built from source and installed for the current user.
+
+1. Add Flathub and install Flatpak Builder:
+
+   ```sh
+   flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+   flatpak install --user flathub org.flatpak.Builder
+   ```
+
+2. Clone the repository, then build and install. The script downloads the GNOME 51 runtime and SDK from Flathub if they are missing:
+
+   ```sh
+   git clone https://github.com/efpalaciosmo/obsunix.git
+   cd obsunix
+   packaging/flatpak/build.sh
+   ```
+
+3. Run it from your app launcher or from a terminal:
+
+   ```sh
+   flatpak run org.obsunix.OBSUnix
+   ```
+
+To update, run `git pull` and `packaging/flatpak/build.sh` again. To uninstall, run `flatpak uninstall --user org.obsunix.OBSUnix`.
+
+If something does not work, `flatpak run org.obsunix.OBSUnix --backends` shows what the app detects and `--encode-check` tests video and audio encoding. Permissions and packaging details are in [packaging/flatpak/README.md](packaging/flatpak/README.md).
+
 ## Main workflows
 
 | Workflow | Steps | Outcome |
@@ -164,3 +205,11 @@ These behaviors were checked in MiduLive’s source at [`36a3769b`](https://gith
 | Expanded audio | Capture system or application audio and mix multiple inputs with independent controls. |
 | Camera effects | Apply background removal or other camera processing. |
 | OBS migration | Import supported sources and settings from an existing OBS setup and report what needs manual attention. |
+
+## Credits
+
+OBSUnix is inspired by [MiduLive](https://github.com/midudev/midulive), the live streaming app for macOS by [@midudev](https://github.com/midudev). Thanks for building it in the open.
+
+## License
+
+OBSUnix is released into the public domain under [The Unlicense](LICENSE). Third-party components, such as DeepFilterNet and the Flatpak runtime, keep their own licenses. MiduLive is a separate project licensed under GPL-3.0.

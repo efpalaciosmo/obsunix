@@ -67,7 +67,6 @@ Absent on purpose: host or home filesystem (only the PipeWire socket and the Vid
 ## Decisions that are not mine to make
 
 - **App id `org.obsunix.OBSUnix`.** Flathub requires the domain to be owned (`flatpak-builder-lint` reports `appid-url-not-reachable` for `obsunix.org`). Fine for local installs; before publishing, use a domain you control or `io.github.<account>.OBSUnix`, and change `StudioConfig::app_id` (P6) to match.
-- **License.** The repository has no license, so the metainfo says `LicenseRef-proprietary`. Replace it before publishing.
 - **Metainfo warnings** (no homepage URL, no `developer` element) wait for a real homepage and author.
 
 ## Verified

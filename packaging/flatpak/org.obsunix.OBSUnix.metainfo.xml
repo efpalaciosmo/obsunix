@@ -4,8 +4,7 @@
   <name>OBSUnix</name>
   <summary>Record or stream a screen or window with camera and microphone</summary>
   <metadata_license>CC0-1.0</metadata_license>
-  <!-- The project has no license file yet; replace before any publication. -->
-  <project_license>LicenseRef-proprietary</project_license>
+  <project_license>Unlicense</project_license>
   <description>
     <p>
       OBSUnix is a native studio for recording and live streaming on Wayland. Share a
